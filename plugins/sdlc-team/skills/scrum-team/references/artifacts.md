@@ -29,6 +29,8 @@ The one-page answer to "where are we?". Every role reads it first; the facilitat
 Step: <current workflow step>        Updated: <date -u time>
 ## Items
 ITEM-1 <title>: <todo | in progress | review | testing | done | rejected (round n)>
+## Lanes (during implementation)
+L1 <area>: <todo | doing | review | merged>   L2 <area>: ...
 ## Waiting on
 <role>: <what, board post id>
 ## Blockers
@@ -83,6 +85,14 @@ Subtasks:
 - [ ] T-1.1 <what> | owner: developer | depends: - | touches: <files/components> | status: todo
 - [ ] T-1.2 Tests for AC-1.1..1.2 | owner: qe-engineer | depends: T-1.1 | status: todo
 Notes / risks:
+
+## Lanes (one developer per lane; at most 5 at the same time; no two lanes change the same file)
+| Lane | Area / stack | Subtasks | May change | Starts after | Status |
+|---|---|---|---|---|---|
+| L1 | <backend: Python API> | T-1.1, T-1.3 | <api/auth/**, api/openapi.yaml (shared contract)> | - | todo |
+| L2 | <frontend: React> | T-1.2 | <web/src/auth/**> | L1: contract | todo |
+Parallel developers: <n> (L1 first, then L2 and L3 together)
+Shared files and their owner: <api/openapi.yaml: L1>
 
 ## Product Backlog (not in this Sprint)
 - <item>: <one line, why later>

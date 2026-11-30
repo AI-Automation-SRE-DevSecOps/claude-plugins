@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+- Several developers at once: in Sprint Planning the architect splits the developer work into lanes (backend, frontend, mobile, game, infrastructure, or separate repos), each with the files it may change; no two lanes change the same file, and shared files (contracts, lockfiles, migrations) belong to one lane that does them first.
+- Implementation runs one developer per ready lane, up to 5 at the same time, in their own worktrees when the code is committed, otherwise side by side in the same folder. A developer never edits another lane's files; it asks the architect.
+- New integration step: merge the lanes, then run the whole build and test suite once before review.
+- Lanes table in `backlog.md`, lane status in `status.md`, lane fields in the developer spawn prompt.
+
 ## 1.3.0
 - The skill knows no memory tool again: no memory commands or tool names anywhere. The run folder goes where the session's long-term memory instructions put team runs, if they give a place; otherwise `.sdlc-team/<run-id>/`. What is saved to memory, when, and in which drawer is the memory's own job.
 - One board format for every run: one file per post in `<run folder>/board/`.

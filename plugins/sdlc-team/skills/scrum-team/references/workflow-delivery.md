@@ -41,19 +41,29 @@ Roles: **product-owner**, **architect**, **developer**, **qa-engineer**, **qc-en
 - PO orders the backlog and proposes the **Sprint Goal**: one sentence saying why this Sprint is valuable.
 - Team agrees the **Definition of Done** for the run. Start from the default in `artifacts.md` and adapt it to the repo, for example the repo's real test, lint and build commands. Security and SRE add their items when involved. QC owns the final wording.
 - Architect and developer split each selected item into **subtasks** of one day or less, each with an owner role, dependencies, and the files or components it touches. Every subtask that changes behaviour includes its tests.
+- Architect groups the developer subtasks into **lanes** (template in `artifacts.md`): one developer per lane, so several developers can work at the same time without colliding.
+  - A lane is one area of work (for example backend, frontend, mobile, game client, infrastructure) with the **files it may change**. No two lanes may change the same file. Lanes in different repos never collide.
+  - **Shared files** (API contracts, shared types, schemas, database migrations, dependency manifests and lockfiles, shared config) belong to exactly one lane. When other lanes depend on them, that lane does them first as its own step (for example "C1: API contract"), and the others start after it.
+  - Two lanes that would change the same file become one lane. If everything touches the same files, there is one lane and one developer.
+  - **At most 5 developers at the same time.** More ready lanes than that wait for a free slot.
+  - Write the lanes, their order and how many developers run at once in `backlog.md`.
 - QA writes the **test plan** in `test-plan.md`: which AC are covered by which test level (unit, integration, end-to-end, manual/exploratory, performance, security), and the test data.
 - Write it all in `backlog.md` using the template in `artifacts.md`.
-- **Checkpoint:** show the user the Sprint Goal, the items with AC, the DoD, the subtasks and the test plan summary. Ask them to approve or change it. Don't start implementing before they approve, unless they said to run without stopping.
-- **Exit:** the user approves (or waived approval), and the backlog has items with AC, a DoD, subtasks with owners, and a test plan.
+- **Checkpoint:** show the user the Sprint Goal, the items with AC, the DoD, the subtasks, the lanes (how many developers, on what) and the test plan summary. Ask them to approve or change it. Don't start implementing before they approve, unless they said to run without stopping.
+- **Exit:** the user approves (or waived approval), and the backlog has items with AC, a DoD, subtasks with owners, lanes, and a test plan.
 
 ## 3. Implementation
 
-Roles: **developer** (one per independent subtask when they don't touch the same files; otherwise one developer, sequentially). **qe-engineer** writes test code in parallel with the developer where the interfaces are clear (tests first is fine).
+Roles: **developer**, one per lane, up to 5 at the same time. **qe-engineer** writes test code in parallel with the developers where the interfaces are clear (tests first is fine).
 
-- Developers work subtask by subtask: read the code, implement, write or update unit tests, run the repo's build, lint and tests, then update the subtask status in `backlog.md` (`todo → doing → review`).
-- Parallel developers on overlapping files conflict. If two subtasks touch the same files, run them one after another. For truly independent work in a git repo, you may spawn developers with `isolation: "worktree"` and merge their branches afterwards.
+- **Start every ready lane at once** (one Agent call per lane, all in one message), up to 5. A lane is ready when the lanes it depends on are done. When a lane finishes, start the next waiting lane in the free slot.
+- Each developer's prompt gives its lane, its area and stack, the files it **may** change, and the files of other lanes it must **not** change (template in `roles.md`).
+- **Worktrees:** a worktree starts from the last commit, so use one only when the files the lanes work on are committed and have no uncommitted changes (`git status --porcelain -- <paths>` is empty). Then start each parallel developer with `isolation: "worktree"`, so their changes can't overwrite each other. Otherwise (not a git repo, uncommitted work, or new files that aren't committed yet), developers work in the same folder; that is safe because lanes never change the same files, but each one runs only its own lane's tests while the others work, and the whole suite runs once at integration. A single developer works in the repo directly.
+- A developer that needs to change a file outside its lane stops and posts an `issue` to the architect; it never edits another lane's files. The architect moves the file to one lane, or orders the work.
+- Developers work subtask by subtask: read the code, implement, write or update unit tests, run the repo's build, lint and tests, then update the subtask status in `backlog.md` (`todo → doing → review`) and the lane's status.
+- **Integrate** when all lanes are in `review`: merge the lanes' worktree branches (if they used worktrees), then run the whole build and the whole test suite once. A merge conflict or a failing test goes back to the developer of the lane that caused it.
 - Design questions → architect. Requirement questions → BA/PO. A developer must not change scope or AC on its own.
-- **Exit:** every subtask is in `review`, the build passes, and the unit tests pass (or failures are explained on the board).
+- **Exit:** every subtask is in `review`, the lanes are merged, the build passes, and the whole test suite passes (or failures are explained on the board).
 
 ## 4. Code review and white-box testing
 
@@ -62,7 +72,7 @@ Roles: **architect** (code review), **security-engineer** (secure code review an
 - Architect reviews the diff the way Google's code review guide says: design first, then functionality, complexity, tests, naming, comments, style, consistency, documentation. Approve when the change clearly improves code health, even if it isn't perfect. Prefix optional comments with `Nit:`. Findings go in `review.md` with file:line, and real issues become board `issue` posts to the developer.
 - Security runs what the repo can run (dependency audit such as `npm audit`, `pip-audit`, `govulncheck`, `osv-scanner`, `trivy`; SAST such as `semgrep` if present; a secret scan). It also reviews input validation, authn/authz, injection, secrets handling, logging of sensitive data, and the security AC. It reports exactly which tools ran and which weren't available.
 - QE: unit and integration tests against the code paths (branches, error handling, boundaries), coverage of the changed code, and tests that fail when the code is broken (mutation-style spot checks). Results go in `test-report.md` under "White-box".
-- Developer fixes the issues, and reviewers re-check only what changed.
+- The developer of the lane that owns the files fixes the issues (several lanes can fix in parallel), and reviewers re-check only what changed.
 - **Exit:** no open `issue` posts from review, security or QE, unless the PO accepted one as a known limitation in `decisions.md`.
 
 ## 5. Black-box, system and performance testing
@@ -107,7 +117,8 @@ Roles: all roles that took part. Continue each with one short prompt.
 
 | Size | Steps that shrink |
 |---|---|
-| Typo, config tweak, one-line bug | Intake → developer → QC (DoD = tests pass, reviewed) → PO accepts. One checkpoint before changing code. |
-| One story | All steps; BA and architect may be one combined spawn each; SRE only if it runs in production |
+| Typo, config tweak, one-line bug | Intake → developer (one lane) → QC (DoD = tests pass, reviewed) → PO accepts. One checkpoint before changing code. |
+| One story | All steps; BA and architect may be one combined spawn each; SRE only if it runs in production. Lanes only where the story really touches separate areas |
+| Feature across areas (backend + frontend + mobile, or several repos) | One lane per area, shared contract first; up to 5 developers at the same time |
 | Epic / new product (e.g. "create a chatbot") | Step 1 produces a full Product Backlog (epics → stories) and a release plan. Steps 2–8 run for the first Sprint's items only. The report lists the next Sprints. |
 | Bug | Step 1 adds a reproduction by QA or the developer, and the AC include "the reproduction no longer fails" plus a regression test |

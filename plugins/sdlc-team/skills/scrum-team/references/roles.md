@@ -45,3 +45,12 @@ Do: <what this role must produce in this step>
 Write: <file/section> inside the run folder. Post questions/decisions/issues on the board.
 Return: ≤200 words — done, files written, posts, open questions, blockers.
 ```
+
+For a developer, add:
+
+```
+Lane: <L2> — <area and stack, e.g. frontend, React + TypeScript>   Subtasks: <T-1.2>
+You may change: <web/src/auth/**>
+Don't change (other lanes own them): <api/**, mobile/**>. If you need one of them, stop and post an issue to the architect.
+Other developers are working at the same time in other lanes<; you work in your own worktree | you share this folder with them: run only your lane's tests until integration>.
+```
