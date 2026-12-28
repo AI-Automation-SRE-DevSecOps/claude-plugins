@@ -1,0 +1,19 @@
+# {{REPO}}
+
+Type: {{TYPE}} · Stack: {{STACK}} · Tickets: {{TRACKER}} · Board: {{PROJECT_URL}}
+
+This file tells AI agents (and new humans) how to work in this repo. Keep it short and true.
+
+## Rules
+- Implement what the spec in the tracker repo says. A behaviour change lands in the spec first, then here.
+- Cite the spec anchor next to the code that implements it (e.g. `// rules §7.3`).
+- Branch from `develop` as `feature/<issue#>-<slug>` (or `fix/`, `chore/`, `docs/`...) and open a PR into `develop`. `hotfix/*` branches from `main` and targets `main`. Never push to `main`, `master` or `develop`.
+- A PR says `Closes {{TRACKER}}#<n>` (or `Part of ...` for multi-repo tickets) and includes test evidence.
+
+## Verify
+```bash
+{{VERIFY}}
+```
+
+## Architecture notes
+<!-- Fill in: layout, key modules, contracts this repo serves or consumes. -->

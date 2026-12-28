@@ -1,0 +1,36 @@
+name: Bug report
+description: Something doesn't work as specified
+labels: ["type/bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      value: |
+        1.
+        2.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: App/API version, device, staging or production
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      description: Production-impacting bugs should also get the priority/urgent label.
+      options: ["Low", "Medium", "High", "Critical"]

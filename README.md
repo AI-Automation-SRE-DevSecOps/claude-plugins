@@ -10,6 +10,7 @@ No need to clone anything. In Claude Code, run:
 /plugin marketplace add AI-Automation-SRE-DevSecOps/claude-plugins
 /plugin install sre-engineering@sre-devsecops
 /plugin install sdlc-team@sre-devsecops
+/plugin install scrum-autopilot@sre-devsecops
 ```
 
 Then restart Claude Code so the new skills and commands are loaded.
@@ -34,6 +35,7 @@ You can also run `/plugin` with no arguments to browse and manage plugins from a
 |---|---|
 | [`sre-engineering`](plugins/sre-engineering/) | Google SRE practice from the SRE Book and SRE Workbook: SLOs and error budget policy, monitoring and burn-rate alerting, on-call, incidents, postmortems, toil, releases, overload, capacity and launch reviews |
 | [`sdlc-team`](plugins/sdlc-team/) | A virtual software team of subagents (PO, BA, architect, developer, security, QA, QE, QC, SRE) that takes a task, story, incident or CVE through the whole development life cycle, Scrum-style |
+| [`scrum-autopilot`](plugins/scrum-autopilot/) | Sets up a project for AI-run Scrum on GitHub (login, repos, project board, labels, branch rulesets, CI/CD, optional sdlc-team and agent-memory) and runs its sprints: triage, daily ticket delivery, review sync and release |
 
 ### `sre-engineering`
 
@@ -60,6 +62,10 @@ Examples:
 ```
 
 See [CHANGELOG.md](plugins/sre-engineering/CHANGELOG.md) for everything corrected in 2.0.0. The per-chapter source notes are in [docs/sre-notes/](docs/sre-notes/).
+
+### `scrum-autopilot`
+
+Run once per project: `/scrum-autopilot:init-project <name>`. It asks about your repos and process, then creates the repos, the board, the labels, the branch rulesets, CI/CD and a local daily runner. After that, use `/scrum-autopilot:sprint-start`, let the runner call `/scrum-autopilot:daily-ticket` every day, and close with `/scrum-autopilot:sprint-review`. Each ticket is delivered through `sdlc-team` when it is installed. Details: [plugins/scrum-autopilot](plugins/scrum-autopilot/).
 
 ### `sdlc-team`
 

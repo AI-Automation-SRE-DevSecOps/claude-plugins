@@ -1,0 +1,35 @@
+name: User story
+description: A piece of user-facing value for the backlog
+labels: ["type/feature"]
+body:
+  - type: textarea
+    id: story
+    attributes:
+      label: User story
+      placeholder: As a <user>, I want <capability>, so that <benefit>.
+    validations:
+      required: true
+  - type: input
+    id: anchor
+    attributes:
+      label: Spec anchor
+      description: The spec / design section this implements (e.g. "gameplay-rules §7.3", "design/screens/home").
+  - type: textarea
+    id: ac
+    attributes:
+      label: Acceptance criteria
+      description: Given / When / Then, including unhappy paths.
+      value: |
+        - [ ] Given ..., When ..., Then ...
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Out of scope / notes
+  - type: dropdown
+    id: urgency
+    attributes:
+      label: Urgency
+      description: Urgent items are pulled into the current sprint (add the priority/urgent or priority/high label).
+      options: ["Normal", "High", "Urgent"]
