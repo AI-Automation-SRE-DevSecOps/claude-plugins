@@ -434,7 +434,7 @@ def cmd_repos(a) -> None:
 FIELDS_Q = """query($id:ID!){ node(id:$id){ ... on ProjectV2 { url title fields(first:50){ nodes{
   ... on ProjectV2FieldCommon { id name dataType }
   ... on ProjectV2SingleSelectField { options { id name } }
-  ... on ProjectV2IterationField { configuration { duration startDate iterations { id title startDate duration } } }
+  ... on ProjectV2IterationField { configuration { duration iterations { id title startDate duration } } }
 }}}}}"""
 
 
