@@ -18,6 +18,7 @@ Ask:
 - **Owner**: offer the logged-in user and their orgs (`gh api user/orgs --jq '.[].login'`). Record `owner_type` (`org` or `user`).
 - **New or existing**: create new repos, adopt existing ones, or a mix (`gh repo list <owner> --limit 100` to offer names).
 - **How many repos**, and for each: name, type (`api`, `web`, `mobile`, `worker`, `spec`, `infra`, `library`), stack (`go`, `node`, `python`, `flutter`, `java`, `generic`), short description. Suggest a `spec` repo (product docs + `design/`) when there isn't one.
+- **Adopted repos with existing labels**: if the tracker's issues already use `component/<x>` labels, set each repo's `component` key to match (e.g. `"component": "app"`), so no second naming scheme appears.
 - **Tracker repo**: where ticket issues live (recommend the spec repo).
 - **Visibility** for new repos (private/public).
 
@@ -35,8 +36,8 @@ Ask:
 Write `.scrum-autopilot/config.json` with the keys described in the skill (`repos[].path` defaults to the repo name). Add `.scrum-autopilot/logs/` and `.scrum-autopilot/run.lock` to the workspace `.gitignore` if the workspace is itself a git repo.
 
 ## 4. Create on GitHub
-1. `AP repos --dry-run` -> show -> confirm -> `AP repos`. New repos get the scaffold on `develop` and `main`. For adopted repos, AP opens a `chore/scrum-autopilot-setup` PR that never overwrites existing files. Report which files it kept.
-2. `AP board`, then `AP labels`. Tell the user the board's manual steps (views) from the output.
+1. `AP repos --dry-run` -> show `would_add` / `kept_existing` per repo -> confirm -> `AP repos`. New repos get the scaffold on `develop` and `main`. For adopted repos, AP opens a `chore/scrum-autopilot-setup` PR that never overwrites existing files and skips files whose role is already covered under another name (e.g. `docs/github-branch-policy.md`). If open backlog tickets cover the same setup work (CI, develop branch, hooks), link the setup PR to them.
+2. `AP board`, then `AP labels --dry-run` -> show -> `AP labels` (only creates missing labels; existing ones are never changed). Tell the user the board's manual steps (views) from the output.
 3. `AP protect --dry-run` and show the result. If rulesets are unavailable (private repos on a Free plan), explain the choices: upgrade the plan, make the repos public, or keep the pre-push hook + CI check only. Then run `AP protect` when there's something to apply.
 
 ## 5. Other services
@@ -53,9 +54,11 @@ Ask which services the project deploys to or depends on (container registry - GH
 2. If the runner is on: `AP scheduler install`. Show the window and log folder, and tell the user they can pause it by creating `.scrum-autopilot/PAUSED`.
 
 ## 7. Backlog (optional)
-If the tracker repo already has spec docs, offer to draft the product backlog from them. Compare the docs with the code first, so finished work isn't ticketed. Each ticket gets a story, a spec anchor, testable AC, size and dependencies. Show the list first, then create the issues in the tracker repo and place each one with `AP set <url> --status Inbox --priority .. --size .. --epic ..`.
+Skip this step if the board already holds backlog items (`AP items`), unless the user explicitly asks for more. If the tracker repo has spec docs and no backlog yet, offer to draft the product backlog from them. Compare the docs with the code first, so finished work isn't ticketed. Each ticket gets a story, a spec anchor, testable AC, size and dependencies. Show the list first, then create the issues in the tracker repo and place each one with `AP set <url> --status Inbox --priority .. --size .. --epic ..`.
 
 ## 8. Done
+If the workspace already has its own `.claude/commands/` files that do the same job (for example a local `daily-ticket.md` or `sprint-start.md`), list them and offer to delete them, so only the `/scrum-autopilot:` versions remain.
+
 Print what was set up (repos, board URL, protection result, services, runner) and the remaining manual steps. Then explain the routine:
 - `/scrum-autopilot:sprint-start` at the start of each sprint.
 - The daily runner, or `/scrum-autopilot:daily-ticket` by hand.

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1
+Safer adoption of existing projects.
+- `labels` only creates missing labels and never changes existing ones; `labels --dry-run` previews.
+- Repos can set `component` to match an existing `component/<x>` label scheme.
+- `repos` skips scaffold files whose role an existing file already covers under another name (branch policy, Definition of Done, CLAUDE.md for AGENTS.md); `repos --dry-run` now previews `would_add` / `kept_existing` per existing repo.
+- A scaffold file found on either `develop` or the default branch counts as present, so a release PR never hits an add/add conflict.
+- When the default branch is ahead of `develop` (work landed on `main` directly), `repos` reports it and opens a `main -> develop` sync PR, to merge before any ticket work.
+- `init-project` skips backlog drafting when the board already has items and offers to remove local commands that duplicate the plugin's.
+
 ## 0.1.0
 First release.
 - `/scrum-autopilot:init-project`: gh login check, repos (new or adopted) with `develop`, CI/CD and lint scaffold per stack, GitHub Project board (statuses, Priority, Size, Epic, Sprint iteration), labels, branch rulesets with a plan check, service logins and secrets, headless permissions, optional sdlc-team and agent-memory, local daily runner.

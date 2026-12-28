@@ -15,7 +15,7 @@ A workspace is the folder that holds the project's repo clones. Its config is `.
 |---|---|
 | `owner`, `owner_type` | GitHub org or user that owns repos and the board |
 | `tracker_repo` | Repo whose issues are the tickets (usually the spec/docs repo) |
-| `repos[]` | `name`, `type` (api, web, mobile, worker, spec, infra, library), `stack` (go, node, python, flutter, java, generic), `path` (clone folder in the workspace) |
+| `repos[]` | `name`, `type` (api, web, mobile, worker, spec, infra, library), `stack` (go, node, python, flutter, java, generic), `path` (clone folder in the workspace), optional `component` (label suffix, default = type) |
 | `project` | Board number, id, url and field/option ids (written by `autopilot.py board`) |
 | `sprint` | `length_weeks`, `start_date` |
 | `delivery.engine` | `sdlc` (use `/sdlc-team:deliver`) or `builtin` (single-agent flow below) |
