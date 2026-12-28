@@ -1,0 +1,11 @@
+# {{REPO}}
+
+Type: {{TYPE}} (docs only) · Tickets: {{TRACKER}} · Board: {{PROJECT_URL}}
+
+This repo stores product docs, ideas and designs. It has no build, CI or deployment.
+
+## Rules
+- Branch from `{{BASE}}` as `docs/<issue#>-<slug>` (or `chore/`, `fix/`) and open a PR into `{{BASE}}`. There is no `develop` branch here.
+- Design specs for UI tickets go in `design/specs/<issue#>-<slug>.md`.
+- A PR says `Closes {{TRACKER}}#<n>` (or `Part of ...` when code repos implement the rest).
+- Code repos implement what these docs say. A behaviour change lands here first.
