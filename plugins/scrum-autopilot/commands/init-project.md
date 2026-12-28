@@ -50,7 +50,7 @@ Ask which services the project deploys to or depends on (container registry - GH
 ## 6. Headless permissions and daily runner
 1. Write `.claude/settings.json` in the workspace (merge if it exists) with:
    - `permissions.allow`: `Bash(gh *)`, `Bash(git *)`, `Bash(python3 *autopilot.py*)`, and each stack's verify tools (`go *`, `flutter *`, `dart *`, `npm *`, `npx *`, `pytest *`, `ruff *`, `./gradlew *`, `make *`).
-   - `permissions.deny`: `Bash(git push * main*)`, `Bash(git push * master*)`, `Bash(git push * develop*)`, `Bash(git push --force*)`, `Bash(gh pr merge*)`, `Bash(gh repo delete*)`. Merging goes through `AP sync` only.
+   - `permissions.deny`: `Bash(git push * main*)`, `Bash(git push * master*)`, `Bash(git push * develop*)`, `Bash(git push --force*)`, `Bash(gh repo delete*)`. Don't deny `gh pr merge` here: the PO may ask Claude to merge in an interactive session. The runner blocks merging itself (`--disallowedTools`), so unattended runs merge only through `AP sync` after a human approval.
 2. If the runner is on: `AP scheduler install`. Show the window and log folder, and tell the user they can pause it by creating `.scrum-autopilot/PAUSED`.
 
 ## 7. Backlog (optional)

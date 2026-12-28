@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scrum-autopilot daily runner for {{WORKSPACE}} ({{LABEL}}). Generated; re-run
 # `autopilot.py scheduler install` to change it. Runs /scrum-autopilot:daily-ticket
-# headless. If the Claude usage limit is hit, the run ends; the next tick after the
+# headless; merging and force pushes are blocked here, whatever settings.json allows. If the Claude usage limit is hit, the run ends; the next tick after the
 # reset resumes from the hand-off comment on the board item.
 # Pause: touch {{WORKSPACE}}/.scrum-autopilot/PAUSED   Resume: rm that file.
 set -u
@@ -28,7 +28,7 @@ trap 'rm -rf "$LOCK"' EXIT
 
 log="$LOG_DIR/$(date +%Y%m%d-%H%M).log"
 echo "start $(date)" > "$log"
-cd "$WS" && "{{CLAUDE}}" -p "/scrum-autopilot:daily-ticket" --permission-mode {{PERMISSION_MODE}} >>"$log" 2>&1
+cd "$WS" && "{{CLAUDE}}" -p "/scrum-autopilot:daily-ticket" --permission-mode {{PERMISSION_MODE}} --disallowedTools "Bash(gh pr merge*)" "Bash(gh repo delete*)" "Bash(gh project delete*)" "Bash(git push --force*)" "Bash(git push -f*)" >>"$log" 2>&1
 echo "exit=$? end $(date)" >> "$log"
 find "$LOG_DIR" -name '*.log' -mtime +30 -delete 2>/dev/null
 exit 0
