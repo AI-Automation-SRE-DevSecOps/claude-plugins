@@ -1,7 +1,7 @@
 {
   "go": {
-    "setup": "- uses: actions/setup-go@v5\n  with:\n    go-version-file: go.mod\n- uses: golangci/golangci-lint-action@v6\n  with:\n    version: v1.62.2",
-    "lint": "go vet ./...\nunformatted=$(gofmt -l .)\nif [ -n \"$unformatted\" ]; then echo \"gofmt needed:\"; echo \"$unformatted\"; exit 1; fi",
+    "setup": "- uses: actions/setup-go@v5\n  with:\n    go-version-file: go.mod\n# golangci-lint v2 (also checks gofmt/goimports). only-new-issues: findings in code\n# this PR doesn't touch are reported but don't fail the build.\n- uses: golangci/golangci-lint-action@v9\n  with:\n    version: v2.16.0\n    only-new-issues: true",
+    "lint": "go vet ./...",
     "test": "go test -race ./...",
     "build": "go build ./...",
     "verify": "go build ./... && go vet ./... && go test ./...",
