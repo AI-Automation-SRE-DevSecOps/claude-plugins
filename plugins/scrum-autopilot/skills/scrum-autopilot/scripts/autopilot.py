@@ -400,7 +400,13 @@ def cmd_repos(a) -> None:
         created, path = got
         base = ensure_develop(cfg, repo, path, a.dry_run, r)
         files = scaffold_files(cfg, repo)
-        # A file on either develop or the default branch counts as present (avoids add/add conflicts at release).
+        if r.get("develop_behind"):
+            # The sync PR changes develop's files (it may even delete some), so planning the scaffold now would
+            # conflict with it. Merge the sync PR first, then re-run `repos`.
+            r["actions"].append("scaffold deferred until the sync PR is merged; then re-run: autopilot.py repos")
+            continue
+        # develop has caught up: a file on either develop or the default branch counts as present
+        # (avoids add/add conflicts at release).
         tree = set(branch_tree(path, f"origin/{base}"))
         if ok(["git", "rev-parse", "--verify", "origin/develop"], cwd=str(path)):
             tree |= set(branch_tree(path, "origin/develop"))
