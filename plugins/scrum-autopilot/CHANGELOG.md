@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.4
+- The daily runner passes `--disallowedTools` for `gh pr merge`, force pushes and repo/project deletion, so headless runs can never merge even when the workspace `settings.json` allows it for interactive sessions. Re-run `autopilot.py scheduler install` to regenerate an existing runner.
+
 ## 0.1.3
 - Docs-only repos: `docs_only` repo key, default `true` for `spec` repos. They get issue/PR templates, `AGENTS.md` and the Definition of Done, but no `develop` branch, CI/CD, hook or lint config; PRs (including design specs) go into the default branch, and their ruleset requires no status checks.
 - `repos`: when the setup branch already exists, list the files under `not_added_yet` instead of `added`.
