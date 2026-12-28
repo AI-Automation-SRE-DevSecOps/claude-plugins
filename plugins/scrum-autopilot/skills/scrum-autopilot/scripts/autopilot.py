@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import json
 import os
 import pathlib
@@ -254,8 +255,133 @@ def scaffold_files(cfg: dict, repo: dict) -> dict[str, str]:
     return files
 
 
+# A scaffold file is skipped when the repo already has a file playing the same role
+# under another name (e.g. docs/github-branch-policy.md), not only the exact path.
+EQUIVALENTS = {
+    "docs/branch-policy.md": ["*branch*policy*", "*branching*"],
+    "docs/definition-of-done.md": ["*definition*of*done*", "*dod*.md"],
+    "AGENTS.md": ["CLAUDE.md"],
+}
+
+
+def existing_equivalent(tree: list[str], rel: str) -> str | None:
+    """tree = every file path in the branch (git ls-tree). Returns the file that already covers `rel`."""
+    if rel in tree:
+        return rel
+    for pattern in EQUIVALENTS.get(rel, []):
+        for path in tree:
+            if fnmatch.fnmatch(path.lower(), pattern) or fnmatch.fnmatch(path.rsplit("/", 1)[-1].lower(), pattern):
+                return path
+    return None
+
+
+def plan_scaffold(files: dict[str, str], tree: list[str]) -> tuple[list[str], list[str]]:
+    write, keep = [], []
+    for rel in files:
+        have = existing_equivalent(tree, rel)
+        if have:
+            keep.append(rel if have == rel else f"{rel} (have {have})")
+        else:
+            write.append(rel)
+    return write, keep
+
+
+def component_label(repo: dict) -> str:
+    return f"component/{repo.get('component') or repo.get('type', 'service')}"
+
+
 def default_branch(full_name: str) -> str:
     return gh("repo", "view", full_name, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name")
+
+
+def ensure_repo(cfg: dict, repo: dict, ws: pathlib.Path, dry: bool, r: dict) -> tuple[bool, pathlib.Path] | None:
+    """Create and clone the repo if needed. Returns (created, clone path), or None in a dry run of a new repo."""
+    name = full(cfg, repo["name"])
+    created = False
+    if not ok(["gh", "repo", "view", name, "--json", "name"]):
+        if dry:
+            r["actions"].append("would create repo, with the whole scaffold on develop and the default branch")
+            return None
+        gh("repo", "create", name, f"--{cfg.get('visibility', 'private')}", "--add-readme",
+           "--description", repo.get("description", f"{repo.get('type', '')} ({repo.get('stack', '')})"))
+        created = True
+        r["actions"].append("created repo")
+    path = ws / repo.get("path", repo["name"])
+    if not path.exists():
+        if dry:
+            r["actions"].append(f"would clone into {path}")
+            return None
+        gh("repo", "clone", name, str(path))
+        r["actions"].append(f"cloned into {path}")
+    return created, path
+
+
+def ensure_develop(cfg: dict, repo: dict, path: pathlib.Path, dry: bool, r: dict) -> str:
+    name = full(cfg, repo["name"])
+    run(["git", "fetch", "origin", "--prune"], cwd=str(path))
+    base = default_branch(name)
+    if not ok(["git", "rev-parse", "--verify", "origin/develop"], cwd=str(path)):
+        if dry:
+            r["actions"].append(f"would create develop from {base}")
+        else:
+            run(["git", "push", "--no-verify", "origin", f"origin/{base}:refs/heads/develop"], cwd=str(path))
+            run(["git", "fetch", "origin"], cwd=str(path))
+            r["actions"].append(f"created develop from {base}")
+        return base
+    ahead = int(run(["git", "rev-list", "--count", f"origin/develop..origin/{base}"], cwd=str(path)) or 0)
+    if ahead:
+        # Work landed on the default branch directly; tickets branch from develop, so develop must catch up first.
+        r["develop_behind"] = ahead
+        open_sync = gh("pr", "list", "-R", name, "--base", "develop", "--head", base, "--state", "open",
+                       "--json", "url", "--jq", ".[0].url", check=False)
+        if open_sync:
+            r["actions"].append(f"{base} is {ahead} commits ahead of develop; sync PR already open: {open_sync}")
+        elif dry:
+            r["actions"].append(f"{base} is {ahead} commits ahead of develop: would open sync PR {base} -> develop "
+                                "(merge it before any ticket work)")
+        else:
+            url = gh("pr", "create", "-R", name, "--base", "develop", "--head", base,
+                     "--title", f"chore: sync {base} into develop",
+                     "--body", f"`{base}` has {ahead} commits that `develop` doesn't. Tickets branch from `develop`, "
+                               "so merge this (merge commit, not squash) before starting sprint work.")
+            r["actions"].append(f"opened sync PR {url} ({ahead} commits) - merge it before ticket work")
+    return base
+
+
+def branch_tree(path: pathlib.Path, ref: str) -> list[str]:
+    return run(["git", "ls-tree", "-r", "--name-only", ref], cwd=str(path)).splitlines()
+
+
+def write_scaffold(cfg: dict, repo: dict, path: pathlib.Path, files: dict, write: list[str], keep: list[str],
+                   fresh: bool, base: str, r: dict) -> None:
+    name = full(cfg, repo["name"])
+    branch = "develop" if fresh else "chore/scrum-autopilot-setup"
+    with tempfile.TemporaryDirectory() as tmp:
+        wt = pathlib.Path(tmp) / "wt"
+        run(["git", "worktree", "add", "-B", branch, str(wt), "origin/develop"], cwd=str(path))
+        try:
+            for rel in write:
+                dst = wt / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text(files[rel])
+                if rel.startswith(".githooks/"):
+                    dst.chmod(0o755)
+            run(["git", "add", "-A"], cwd=str(wt))
+            run(["git", "commit", "-m", "chore: scrum-autopilot setup (CI/CD, hooks, templates)"], cwd=str(wt))
+            if fresh:
+                run(["git", "push", "--no-verify", "origin", "HEAD:refs/heads/develop"], cwd=str(wt))
+                run(["git", "push", "--no-verify", "origin", f"HEAD:refs/heads/{base}"], cwd=str(wt))
+                r["actions"].append(f"pushed scaffold to develop and {base} (new repo)")
+                return
+            run(["git", "push", "origin", f"HEAD:refs/heads/{branch}"], cwd=str(wt))
+            body = ("Adds CI/CD workflows, the pre-push hook, issue/PR templates and lint config from scrum-autopilot.\n\n"
+                    "**Added:**\n" + "\n".join(f"- `{w}`" for w in write) +
+                    "\n\n**Kept unchanged (already present):**\n" + ("\n".join(f"- `{k}`" for k in keep) or "- none"))
+            url = gh("pr", "create", "-R", name, "--base", "develop", "--head", branch,
+                     "--title", "chore: scrum-autopilot setup", "--body", body)
+            r["actions"].append(f"opened setup PR {url}")
+        finally:
+            run(["git", "worktree", "remove", "--force", str(wt)], cwd=str(path), check=False)
 
 
 def cmd_repos(a) -> None:
@@ -266,78 +392,34 @@ def cmd_repos(a) -> None:
     for repo in cfg["repos"]:
         if only and repo["name"] not in only:
             continue
-        name = full(cfg, repo["name"])
-        r = {"repo": name, "actions": []}
-        created = False
-        if not ok(["gh", "repo", "view", name, "--json", "name"]):
-            if a.dry_run:
-                r["actions"].append("would create repo")
-                report.append(r)
-                continue
-            gh("repo", "create", name, f"--{cfg.get('visibility', 'private')}", "--add-readme",
-               "--description", repo.get("description", f"{repo.get('type', '')} ({repo.get('stack', '')})"))
-            created = True
-            r["actions"].append("created repo")
-        path = ws / repo.get("path", repo["name"])
-        if not path.exists():
-            if a.dry_run:
-                r["actions"].append(f"would clone into {path}")
-            else:
-                gh("repo", "clone", name, str(path))
-                r["actions"].append(f"cloned into {path}")
-        if a.dry_run:
-            report.append(r)
-            continue
-        run(["git", "fetch", "origin", "--prune"], cwd=str(path))
-        base = default_branch(name)
-        if not ok(["git", "rev-parse", "--verify", "origin/develop"], cwd=str(path)):
-            run(["git", "push", "origin", f"origin/{base}:refs/heads/develop"], cwd=str(path))
-            run(["git", "fetch", "origin"], cwd=str(path))
-            r["actions"].append("created develop")
-        gh("repo", "edit", name, "--delete-branch-on-merge", check=False)
-
-        files = scaffold_files(cfg, repo)
-        fresh = created
-        branch = "develop" if fresh else "chore/scrum-autopilot-setup"
-        if not fresh and ok(["git", "rev-parse", "--verify", f"origin/{branch}"], cwd=str(path)):
-            r["actions"].append(f"setup branch {branch} already exists; skipped scaffold (merge or delete it first)")
-            report.append(r)
-            continue
-        with tempfile.TemporaryDirectory() as tmp:
-            wt = pathlib.Path(tmp) / "wt"
-            run(["git", "worktree", "add", "-B", branch, str(wt), "origin/develop"], cwd=str(path))
-            try:
-                written, skipped = [], []
-                for rel, content in files.items():
-                    dst = wt / rel
-                    if dst.exists():
-                        skipped.append(rel)
-                        continue
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_text(content)
-                    if rel.startswith(".githooks/"):
-                        dst.chmod(0o755)
-                    written.append(rel)
-                r["written"], r["kept_existing"] = written, skipped
-                if written:
-                    run(["git", "add", "-A"], cwd=str(wt))
-                    run(["git", "commit", "-m", "chore: scrum-autopilot setup (CI/CD, hooks, templates)"], cwd=str(wt))
-                    if fresh:
-                        run(["git", "push", "--no-verify", "origin", "HEAD:refs/heads/develop"], cwd=str(wt))
-                        run(["git", "push", "--no-verify", "origin", f"HEAD:refs/heads/{base}"], cwd=str(wt))
-                        r["actions"].append(f"pushed scaffold to develop and {base} (new repo)")
-                    else:
-                        run(["git", "push", "origin", f"HEAD:refs/heads/{branch}"], cwd=str(wt))
-                        url = gh("pr", "create", "-R", name, "--base", "develop", "--head", branch,
-                                 "--title", "chore: scrum-autopilot setup",
-                                 "--body", "Adds CI/CD workflows, the pre-push hook, issue/PR templates and lint config "
-                                           "from scrum-autopilot. Existing files were kept unchanged:\n\n"
-                                           + "\n".join(f"- `{s}`" for s in skipped))
-                        r["actions"].append(f"opened setup PR {url}")
-            finally:
-                run(["git", "worktree", "remove", "--force", str(wt)], cwd=str(path), check=False)
-        run(["git", "config", "core.hooksPath", ".githooks"], cwd=str(path))
+        r = {"repo": full(cfg, repo["name"]), "actions": []}
         report.append(r)
+        got = ensure_repo(cfg, repo, ws, a.dry_run, r)
+        if got is None:
+            continue
+        created, path = got
+        base = ensure_develop(cfg, repo, path, a.dry_run, r)
+        files = scaffold_files(cfg, repo)
+        # A file on either develop or the default branch counts as present (avoids add/add conflicts at release).
+        tree = set(branch_tree(path, f"origin/{base}"))
+        if ok(["git", "rev-parse", "--verify", "origin/develop"], cwd=str(path)):
+            tree |= set(branch_tree(path, "origin/develop"))
+        write, keep = plan_scaffold(files, sorted(tree))
+        r["would_add" if a.dry_run else "added"], r["kept_existing"] = write, keep
+        if a.dry_run:
+            if write:
+                r["actions"].append("would open PR chore/scrum-autopilot-setup -> develop")
+            continue
+        gh("repo", "edit", r["repo"], "--delete-branch-on-merge", check=False)
+        if not created and ok(["git", "rev-parse", "--verify", "origin/chore/scrum-autopilot-setup"], cwd=str(path)):
+            r["actions"].append("chore/scrum-autopilot-setup already exists; scaffold skipped (merge or delete it first)")
+        elif write:
+            write_scaffold(cfg, repo, path, files, write, keep, created, base, r)
+        if (path / ".githooks").exists():
+            run(["git", "config", "core.hooksPath", ".githooks"], cwd=str(path))
+            r["actions"].append("git config core.hooksPath .githooks")
+        else:
+            r["actions"].append("after the setup PR is merged and pulled: git config core.hooksPath .githooks")
     emit(report)
 
 
@@ -439,14 +521,23 @@ def cmd_board(a) -> None:
 # --------------------------------------------------------------------------- labels
 
 def cmd_labels(a) -> None:
+    """Create missing labels only; existing labels (colour, description) are left as they are."""
     cfg, _ = load_config()
     labels = dict(BASE_LABELS)
     for repo in cfg["repos"]:
-        labels.setdefault(f"component/{repo.get('type', 'service')}", ("5319E7", f"Surface: {repo['name']}"))
+        labels.setdefault(component_label(repo), ("5319E7", f"Surface: {repo['name']}"))
+    out = []
     for repo in cfg["repos"]:
-        for name, (color, desc) in labels.items():
-            gh("label", "create", name, "-R", full(cfg, repo["name"]), "--color", color, "--description", desc, "--force")
-    emit({"repos": [r["name"] for r in cfg["repos"]], "labels": sorted(labels)})
+        name = full(cfg, repo["name"])
+        have = {l.lower() for l in gh_json("label", "list", "-R", name, "--limit", "500", "--json", "name", "--jq", "[.[].name]") or []}
+        missing = [l for l in labels if l.lower() not in have]
+        if not a.dry_run:
+            for label in missing:
+                color, desc = labels[label]
+                gh("label", "create", label, "-R", name, "--color", color, "--description", desc)
+        out.append({"repo": name, "created" if not a.dry_run else "would_create": missing,
+                    "already_there": len(labels) - len(missing)})
+    emit(out)
 
 
 # --------------------------------------------------------------------------- protect
@@ -773,7 +864,7 @@ def main() -> None:
     sub.add_parser("config-path").set_defaults(fn=lambda a: print(find_config() or ""))
     p = sub.add_parser("repos"); p.add_argument("--only", nargs="*"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_repos)
     sub.add_parser("board").set_defaults(fn=cmd_board)
-    sub.add_parser("labels").set_defaults(fn=cmd_labels)
+    p = sub.add_parser("labels"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_labels)
     p = sub.add_parser("protect"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_protect)
     p = sub.add_parser("items"); p.add_argument("--status", nargs="*"); p.add_argument("--current-sprint", action="store_true"); p.set_defaults(fn=cmd_items)
     p = sub.add_parser("set")
