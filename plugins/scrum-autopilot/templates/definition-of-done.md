@@ -8,7 +8,7 @@ Applies to every ticket on the board ({{PROJECT_URL}}). A ticket is **Done** onl
 - [ ] New or changed behaviour has automated tests; bugs have a regression test.
 - [ ] Code cites the spec anchor it implements; the spec is updated (with its revision note) if behaviour changed.
 - [ ] No secrets, tokens or personal data in code, logs or test fixtures.
-- [ ] PR into `develop` from an allowed branch, linked with `Closes {{TRACKER}}#<n>` / `Part of ...`.
+- [ ] PR into `develop` (into `main` in docs-only repos) from an allowed branch, linked with `Closes {{TRACKER}}#<n>` / `Part of ...`.
 - [ ] At least one human approval; review comments resolved.
 
 ## When it applies

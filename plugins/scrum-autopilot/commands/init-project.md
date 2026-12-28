@@ -17,7 +17,7 @@ Work through the steps in order. Ask with AskUserQuestion, a few questions at a 
 Ask:
 - **Owner**: offer the logged-in user and their orgs (`gh api user/orgs --jq '.[].login'`). Record `owner_type` (`org` or `user`).
 - **New or existing**: create new repos, adopt existing ones, or a mix (`gh repo list <owner> --limit 100` to offer names).
-- **How many repos**, and for each: name, type (`api`, `web`, `mobile`, `worker`, `spec`, `infra`, `library`), stack (`go`, `node`, `python`, `flutter`, `java`, `generic`), short description. Suggest a `spec` repo (product docs + `design/`) when there isn't one.
+- **How many repos**, and for each: name, type (`api`, `web`, `mobile`, `worker`, `spec`, `infra`, `library`), stack (`go`, `node`, `python`, `flutter`, `java`, `generic`), short description. Suggest a `spec` repo (product docs + `design/`) when there isn't one. A `spec` repo is `docs_only` by default: no `develop`, no CI/CD or hook, PRs straight into `main`. Ask whether that fits; set `"docs_only": false` if they want the full flow there.
 - **Adopted repos with existing labels**: if the tracker's issues already use `component/<x>` labels, set each repo's `component` key to match (e.g. `"component": "app"`), so no second naming scheme appears.
 - **Tracker repo**: where ticket issues live (recommend the spec repo).
 - **Visibility** for new repos (private/public).
@@ -36,7 +36,7 @@ Ask:
 Write `.scrum-autopilot/config.json` with the keys described in the skill (`repos[].path` defaults to the repo name). Add `.scrum-autopilot/logs/` and `.scrum-autopilot/run.lock` to the workspace `.gitignore` if the workspace is itself a git repo.
 
 ## 4. Create on GitHub
-1. `AP repos --dry-run` -> show `would_add` / `kept_existing` per repo -> confirm -> `AP repos`. New repos get the scaffold on `develop` and `main`. For adopted repos, AP opens a `chore/scrum-autopilot-setup` PR that never overwrites existing files and skips files whose role is already covered under another name (e.g. `docs/github-branch-policy.md`). If open backlog tickets cover the same setup work (CI, develop branch, hooks), link the setup PR to them.
+1. `AP repos --dry-run` -> show `would_add` / `kept_existing` per repo -> confirm -> `AP repos`. New repos get the scaffold on `develop` and `main` (only `main` for `docs_only` repos, which get templates and `AGENTS.md` but no CI/CD or hook). For adopted repos, AP opens a `chore/scrum-autopilot-setup` PR that never overwrites existing files and skips files whose role is already covered under another name (e.g. `docs/github-branch-policy.md`). If open backlog tickets cover the same setup work (CI, develop branch, hooks), link the setup PR to them.
 2. `AP board`, then `AP labels --dry-run` -> show -> `AP labels` (only creates missing labels; existing ones are never changed). Tell the user the board's manual steps (views) from the output.
 3. `AP protect --dry-run` and show the result. If rulesets are unavailable (private repos on a Free plan), explain the choices: upgrade the plan, make the repos public, or keep the pre-push hook + CI check only. Then run `AP protect` when there's something to apply.
 

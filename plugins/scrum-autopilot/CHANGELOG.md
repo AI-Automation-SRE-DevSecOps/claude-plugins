@@ -1,6 +1,8 @@
 # Changelog
 
 ## 0.1.3
+- Docs-only repos: `docs_only` repo key, default `true` for `spec` repos. They get issue/PR templates, `AGENTS.md` and the Definition of Done, but no `develop` branch, CI/CD, hook or lint config; PRs (including design specs) go into the default branch, and their ruleset requires no status checks.
+- `repos`: when the setup branch already exists, list the files under `not_added_yet` instead of `added`.
 - Go stack: golangci-lint v2.16.0 with a v2 `.golangci.yml` (v1.62.2 is built with go1.23 and refuses go 1.26+ modules). gofmt/goimports run as golangci formatters, and `only-new-issues: true` so existing findings in an adopted code base don't fail every PR.
 
 ## 0.1.2

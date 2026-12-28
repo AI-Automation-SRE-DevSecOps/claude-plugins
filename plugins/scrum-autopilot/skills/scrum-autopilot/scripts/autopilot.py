@@ -8,7 +8,7 @@ idempotent: re-running it only creates what is missing.
 Subcommands (run with --help for options):
   preflight            check tools, gh login and scopes, optional sdlc-team / agent-memory
   config-path          print the config file this workspace uses
-  repos                create missing repos, clone, add develop branch, scaffold CI/CD + hooks
+  repos                create missing repos, clone, add develop (not for docs_only), scaffold CI/CD + hooks
   board                create/adopt the GitHub Project, statuses, Priority/Size/Epic/Sprint fields
   labels               create the label set in every repo
   protect              branch rulesets (or explain why the plan can't have them)
@@ -217,7 +217,7 @@ def indent(block: str, n: int) -> str:
     return "\n".join(pad + line if line.strip() else line for line in block.splitlines())
 
 
-def scaffold_files(cfg: dict, repo: dict) -> dict[str, str]:
+def scaffold_files(cfg: dict, repo: dict, base: str = "main") -> dict[str, str]:
     """Return {relative path: content} for one repo."""
     st = stacks()
     stack = st.get(repo.get("stack", ""), st["generic"])
@@ -236,7 +236,19 @@ def scaffold_files(cfg: dict, repo: dict) -> dict[str, str]:
         "IMAGE_ENABLED": "true" if ships_image else "false",
         "TRACKER": tracker(cfg),
         "PROJECT_URL": cfg.get("project", {}).get("url", ""),
+        "BASE": base,
     }
+    if docs_only(repo):
+        files = {
+            ".github/ISSUE_TEMPLATE/story.yml": (TEMPLATES / "github/ISSUE_TEMPLATE/story.yml").read_text(),
+            ".github/ISSUE_TEMPLATE/bug.yml": (TEMPLATES / "github/ISSUE_TEMPLATE/bug.yml").read_text(),
+            ".github/pull_request_template.md": render((TEMPLATES / "github/pull_request_template.md").read_text(), values),
+            ".editorconfig": (TEMPLATES / "lint/editorconfig").read_text(),
+            "AGENTS.md": render((TEMPLATES / "AGENTS-docs.md.tmpl").read_text(), values),
+        }
+        if repo["name"] == cfg["tracker_repo"]:
+            files["docs/definition-of-done.md"] = render((TEMPLATES / "definition-of-done.md").read_text(), values)
+        return files
     files = {
         ".github/workflows/ci.yml": render((TEMPLATES / "workflows/ci.yml.tmpl").read_text(), values),
         ".github/workflows/cd.yml": render((TEMPLATES / "workflows/cd.yml.tmpl").read_text(), values),
@@ -286,6 +298,15 @@ def plan_scaffold(files: dict[str, str], tree: list[str]) -> tuple[list[str], li
     return write, keep
 
 
+def docs_only(repo: dict) -> bool:
+    """Docs/spec repos: no develop branch, no CI/CD, no hook; PRs go straight into the default branch."""
+    return bool(repo.get("docs_only", repo.get("type") == "spec"))
+
+
+def pr_base(repo: dict, default: str) -> str:
+    return default if docs_only(repo) else "develop"
+
+
 def component_label(repo: dict) -> str:
     return f"component/{repo.get('component') or repo.get('type', 'service')}"
 
@@ -300,7 +321,8 @@ def ensure_repo(cfg: dict, repo: dict, ws: pathlib.Path, dry: bool, r: dict) -> 
     created = False
     if not ok(["gh", "repo", "view", name, "--json", "name"]):
         if dry:
-            r["actions"].append("would create repo, with the whole scaffold on develop and the default branch")
+            r["actions"].append("would create repo with the scaffold on the default branch"
+                                + ("" if docs_only(repo) else " and develop"))
             return None
         gh("repo", "create", name, f"--{cfg.get('visibility', 'private')}", "--add-readme",
            "--description", repo.get("description", f"{repo.get('type', '')} ({repo.get('stack', '')})"))
@@ -355,10 +377,11 @@ def branch_tree(path: pathlib.Path, ref: str) -> list[str]:
 def write_scaffold(cfg: dict, repo: dict, path: pathlib.Path, files: dict, write: list[str], keep: list[str],
                    fresh: bool, base: str, r: dict) -> None:
     name = full(cfg, repo["name"])
-    branch = "develop" if fresh else "chore/scrum-autopilot-setup"
+    target = pr_base(repo, base)
+    branch = target if fresh else "chore/scrum-autopilot-setup"
     with tempfile.TemporaryDirectory() as tmp:
         wt = pathlib.Path(tmp) / "wt"
-        run(["git", "worktree", "add", "-B", branch, str(wt), "origin/develop"], cwd=str(path))
+        run(["git", "worktree", "add", "-B", branch, str(wt), f"origin/{target}"], cwd=str(path))
         try:
             for rel in write:
                 dst = wt / rel
@@ -369,15 +392,17 @@ def write_scaffold(cfg: dict, repo: dict, path: pathlib.Path, files: dict, write
             run(["git", "add", "-A"], cwd=str(wt))
             run(["git", "commit", "-m", "chore: scrum-autopilot setup (CI/CD, hooks, templates)"], cwd=str(wt))
             if fresh:
-                run(["git", "push", "--no-verify", "origin", "HEAD:refs/heads/develop"], cwd=str(wt))
-                run(["git", "push", "--no-verify", "origin", f"HEAD:refs/heads/{base}"], cwd=str(wt))
-                r["actions"].append(f"pushed scaffold to develop and {base} (new repo)")
+                for b in dict.fromkeys([target, base]):
+                    run(["git", "push", "--no-verify", "origin", f"HEAD:refs/heads/{b}"], cwd=str(wt))
+                r["actions"].append(f"pushed scaffold to {' and '.join(dict.fromkeys([target, base]))} (new repo)")
                 return
             run(["git", "push", "origin", f"HEAD:refs/heads/{branch}"], cwd=str(wt))
-            body = ("Adds CI/CD workflows, the pre-push hook, issue/PR templates and lint config from scrum-autopilot.\n\n"
+            what = ("issue/PR templates and agent notes (docs-only repo: no CI/CD)" if docs_only(repo)
+                    else "CI/CD workflows, the pre-push hook, issue/PR templates and lint config")
+            body = (f"Adds {what} from scrum-autopilot.\n\n"
                     "**Added:**\n" + "\n".join(f"- `{w}`" for w in write) +
                     "\n\n**Kept unchanged (already present):**\n" + ("\n".join(f"- `{k}`" for k in keep) or "- none"))
-            url = gh("pr", "create", "-R", name, "--base", "develop", "--head", branch,
+            url = gh("pr", "create", "-R", name, "--base", target, "--head", branch,
                      "--title", "chore: scrum-autopilot setup", "--body", body)
             r["actions"].append(f"opened setup PR {url}")
         finally:
@@ -398,8 +423,12 @@ def cmd_repos(a) -> None:
         if got is None:
             continue
         created, path = got
-        base = ensure_develop(cfg, repo, path, a.dry_run, r)
-        files = scaffold_files(cfg, repo)
+        if docs_only(repo):
+            run(["git", "fetch", "origin", "--prune"], cwd=str(path))
+            base = default_branch(r["repo"])
+        else:
+            base = ensure_develop(cfg, repo, path, a.dry_run, r)
+        files = scaffold_files(cfg, repo, base)
         if r.get("develop_behind"):
             # The sync PR changes develop's files (it may even delete some), so planning the scaffold now would
             # conflict with it. Merge the sync PR first, then re-run `repos`.
@@ -411,17 +440,22 @@ def cmd_repos(a) -> None:
         if ok(["git", "rev-parse", "--verify", "origin/develop"], cwd=str(path)):
             tree |= set(branch_tree(path, "origin/develop"))
         write, keep = plan_scaffold(files, sorted(tree))
-        r["would_add" if a.dry_run else "added"], r["kept_existing"] = write, keep
+        r["kept_existing"] = keep
         if a.dry_run:
+            r["would_add"] = write
             if write:
-                r["actions"].append("would open PR chore/scrum-autopilot-setup -> develop")
+                r["actions"].append(f"would open PR chore/scrum-autopilot-setup -> {pr_base(repo, base)}")
             continue
         gh("repo", "edit", r["repo"], "--delete-branch-on-merge", check=False)
         if not created and ok(["git", "rev-parse", "--verify", "origin/chore/scrum-autopilot-setup"], cwd=str(path)):
+            r["not_added_yet"] = write
             r["actions"].append("chore/scrum-autopilot-setup already exists; scaffold skipped (merge or delete it first)")
         elif write:
+            r["added"] = write
             write_scaffold(cfg, repo, path, files, write, keep, created, base, r)
-        if (path / ".githooks").exists():
+        if docs_only(repo):
+            pass
+        elif (path / ".githooks").exists():
             run(["git", "config", "core.hooksPath", ".githooks"], cwd=str(path))
             r["actions"].append("git config core.hooksPath .githooks")
         else:
@@ -554,8 +588,9 @@ def plan_name(cfg: dict) -> str:
     return gh("api", f"orgs/{cfg['owner']}", "--jq", ".plan.name", check=False) or "unknown"
 
 
-def ruleset_body(cfg: dict) -> dict:
+def ruleset_body(cfg: dict, repo: dict | None = None) -> dict:
     prot = cfg.get("protection", {})
+    docs = bool(repo) and docs_only(repo)
     rules = [
         {"type": "deletion"},
         {"type": "non_fast_forward"},
@@ -563,10 +598,11 @@ def ruleset_body(cfg: dict) -> dict:
             "required_approving_review_count": int(prot.get("required_reviews", 1)),
             "dismiss_stale_reviews_on_push": True, "require_code_owner_review": False,
             "require_last_push_approval": False, "required_review_thread_resolution": False}},
-        {"type": "required_status_checks", "parameters": {
-            "strict_required_status_checks_policy": False,
-            "required_status_checks": [{"context": c} for c in prot.get("required_checks", ["check-source-branch", "test"])]}},
     ]
+    if not docs:  # docs-only repos have no CI, so no checks to require
+        rules.append({"type": "required_status_checks", "parameters": {
+            "strict_required_status_checks_policy": False,
+            "required_status_checks": [{"context": c} for c in prot.get("required_checks", ["check-source-branch", "test"])]}})
     body = {"name": "scrum-autopilot-protected-branches", "target": "branch", "enforcement": "active",
             "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH", "refs/heads/main", "refs/heads/master",
                                                     "refs/heads/develop"], "exclude": []}},
@@ -592,7 +628,7 @@ def cmd_protect(a) -> None:
             entry["result"] = "would apply ruleset"
         else:
             existing = gh_json("api", f"repos/{name}/rulesets") or []
-            body = json.dumps(ruleset_body(cfg))
+            body = json.dumps(ruleset_body(cfg, repo))
             match = [r for r in existing if r["name"] == "scrum-autopilot-protected-branches"]
             if match:
                 run(["gh", "api", "-X", "PUT", f"repos/{name}/rulesets/{match[0]['id']}", "--input", "-"], input=body)

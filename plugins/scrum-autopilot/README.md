@@ -47,6 +47,7 @@ Inbox → In Design → Ready for Dev → In Progress → In QC → Ready for Hu
 
 ## Branches, CI and CD
 
+- Docs repos (`spec` type, or `"docs_only": true`) get only issue/PR templates and `AGENTS.md`: no `develop`, no CI/CD, PRs straight into `main`.
 - `feature/* fix/* chore/* …` → PR into `develop`. `hotfix/*` → PR into `main`. `main`, `master` and `develop` are protected.
 - **CI on every PR:** a `check-source-branch` job, then lint, test and build for the repo's stack (Go, Node, Python, Flutter, Java or generic). Services also build a Docker image and push it to GHCR.
 - **CD on every push:** `develop` deploys to staging, and `main` deploys to production, through `deploy/deploy.sh <env> <image>`. You write that script once for your host.
