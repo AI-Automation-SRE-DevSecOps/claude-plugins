@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# scrum-autopilot daily runner for {{WORKSPACE}} ({{LABEL}}). Generated; re-run
+# `autopilot.py scheduler install` to change it. Runs /scrum-autopilot:daily-ticket
+# headless. If the Claude usage limit is hit, the run ends; the next tick after the
+# reset resumes from the hand-off comment on the board item.
+# Pause: touch {{WORKSPACE}}/.scrum-autopilot/PAUSED   Resume: rm that file.
+set -u
+export PATH="{{PATH_VALUE}}"
+WS="{{WORKSPACE}}"
+LOG_DIR="{{LOG_DIR}}"
+mkdir -p "$LOG_DIR"
+
+[ -f "$WS/.scrum-autopilot/PAUSED" ] && exit 0
+if [ "{{WEEKDAYS_ONLY}}" = "1" ] && [ "$(date +%u)" -gt 5 ]; then exit 0; fi
+hour=$((10#$(date +%H)))
+if [ "$hour" -lt {{START_HOUR}} ] || [ "$hour" -ge {{END_HOUR}} ]; then exit 0; fi
+
+LOCK="$WS/.scrum-autopilot/run.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  # A lock older than 6 hours belongs to a run that died; take it over.
+  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +360 2>/dev/null)" ]; then
+    rm -rf "$LOCK" && mkdir "$LOCK" || exit 0
+  else
+    exit 0
+  fi
+fi
+trap 'rm -rf "$LOCK"' EXIT
+
+log="$LOG_DIR/$(date +%Y%m%d-%H%M).log"
+echo "start $(date)" > "$log"
+cd "$WS" && "{{CLAUDE}}" -p "/scrum-autopilot:daily-ticket" --permission-mode {{PERMISSION_MODE}} >>"$log" 2>&1
+echo "exit=$? end $(date)" >> "$log"
+find "$LOG_DIR" -name '*.log' -mtime +30 -delete 2>/dev/null
+exit 0

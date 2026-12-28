@@ -1,0 +1,62 @@
+---
+description: Set up a project for scrum-autopilot - GitHub login, repos, project board, labels, branch rulesets, CI/CD, optional sdlc-team and agent-memory, logins for other services, and the daily runner
+argument-hint: "[product name]"
+---
+
+Set up the current folder as a scrum-autopilot **workspace** for the product "$ARGUMENTS". The workspace holds the repo clones and `.scrum-autopilot/config.json`. Load the `scrum-autopilot` skill first; AP below means `python3 ${CLAUDE_PLUGIN_ROOT}/skills/scrum-autopilot/scripts/autopilot.py`.
+
+Work through the steps in order. Ask with AskUserQuestion, a few questions at a time, and only what you can't read from the machine. Every AP step is safe to re-run. Show what a step will change before any step that creates or changes things on GitHub, and continue only after the user agrees.
+
+## 1. Login and tools
+1. Run `AP preflight`.
+2. Missing `git` or `gh`: tell the user how to install them (macOS: `brew install gh git`) and stop until they're installed.
+3. Not logged in, or `missing_scopes` isn't empty: these commands are interactive (browser device code), so ask the user to run the `fix` command from the preflight output themselves - in this session they can type `! <command>`. Re-run `AP preflight` until `ready` is true.
+4. If `AP config-path` finds an existing config, this is a re-run: show it, ask what to change, and skip the questions already answered.
+
+## 2. Repos
+Ask:
+- **Owner**: offer the logged-in user and their orgs (`gh api user/orgs --jq '.[].login'`). Record `owner_type` (`org` or `user`).
+- **New or existing**: create new repos, adopt existing ones, or a mix (`gh repo list <owner> --limit 100` to offer names).
+- **How many repos**, and for each: name, type (`api`, `web`, `mobile`, `worker`, `spec`, `infra`, `library`), stack (`go`, `node`, `python`, `flutter`, `java`, `generic`), short description. Suggest a `spec` repo (product docs + `design/`) when there isn't one.
+- **Tracker repo**: where ticket issues live (recommend the spec repo).
+- **Visibility** for new repos (private/public).
+
+## 3. Process choices
+Ask:
+- **Board**: new project title, or adopt an existing project number (`gh project list --owner <owner>`).
+- **Sprint length** (1 or 2 weeks) and first start date (default: next Monday).
+- **Epics** (optional now; they can come from the spec later).
+- **sdlc-team** (multi-agent delivery, recommended): use it? If yes and `preflight.optional.sdlc_team_installed` is false, run the two `sdlc_team_install` commands; `engine = sdlc`. If no, `engine = builtin`.
+- **Long-term memory** (agent-memory, recommended): use it? If yes and not installed, run the `agent_memory_install` commands from the workspace folder (needs Node 20+). Its CLAUDE.md block tells sessions how to use it; the commands here stay memory-agnostic.
+- **Review model**: Claude works through the user's own GitHub account, so its PRs are authored by the user, and GitHub doesn't let anyone approve their own PR. Offer: `admin-bypass` (rulesets let repo admins merge reviewed PRs without a formal approval - simplest for a solo PO) or `bot-account` (Claude uses a second GitHub account; the PO approves normally - needs that account logged in to `gh`). Also `required_reviews` (default 1).
+- **Merge on approval** (`auto_merge_on_approval`, default yes) and **design gate** for UI tickets (default yes).
+- **Daily runner**: on/off, every N hours (default 2), active window (default 08-22), weekdays only, permission mode (`auto` recommended; `acceptEdits` if auto isn't available).
+
+Write `.scrum-autopilot/config.json` with the keys described in the skill (`repos[].path` defaults to the repo name). Add `.scrum-autopilot/logs/` and `.scrum-autopilot/run.lock` to the workspace `.gitignore` if the workspace is itself a git repo.
+
+## 4. Create on GitHub
+1. `AP repos --dry-run` -> show -> confirm -> `AP repos`. New repos get the scaffold on `develop` and `main`. For adopted repos, AP opens a `chore/scrum-autopilot-setup` PR that never overwrites existing files. Report which files it kept.
+2. `AP board`, then `AP labels`. Tell the user the board's manual steps (views) from the output.
+3. `AP protect --dry-run` and show the result. If rulesets are unavailable (private repos on a Free plan), explain the choices: upgrade the plan, make the repos public, or keep the pre-push hook + CI check only. Then run `AP protect` when there's something to apply.
+
+## 5. Other services
+Ask which services the project deploys to or depends on (container registry - GHCR works with no setup; hosting such as Railway, Fly.io, Render, DigitalOcean, GCP, AWS; error tracking such as Sentry; app stores). For each one chosen:
+- If its CLI login is interactive (`fly auth login`, `railway login`, `doctl auth init`, `gcloud auth login`, `aws configure sso` ...), ask the user to run it with `! <command>` and wait.
+- Secrets go to GitHub only through `gh secret set <NAME> -R <owner>/<repo> [--env staging|production]`, which the user runs so the value is typed into their terminal, never into the chat or a file.
+- Create deploy environments: `gh api -X PUT repos/<owner>/<repo>/environments/staging` (and `production`).
+- If CD needs `deploy/deploy.sh` and the user wants it now, add a backlog ticket for it instead of guessing the host details.
+
+## 6. Headless permissions and daily runner
+1. Write `.claude/settings.json` in the workspace (merge if it exists) with:
+   - `permissions.allow`: `Bash(gh *)`, `Bash(git *)`, `Bash(python3 *autopilot.py*)`, and each stack's verify tools (`go *`, `flutter *`, `dart *`, `npm *`, `npx *`, `pytest *`, `ruff *`, `./gradlew *`, `make *`).
+   - `permissions.deny`: `Bash(git push * main*)`, `Bash(git push * master*)`, `Bash(git push * develop*)`, `Bash(git push --force*)`, `Bash(gh pr merge*)`, `Bash(gh repo delete*)`. Merging goes through `AP sync` only.
+2. If the runner is on: `AP scheduler install`. Show the window and log folder, and tell the user they can pause it by creating `.scrum-autopilot/PAUSED`.
+
+## 7. Backlog (optional)
+If the tracker repo already has spec docs, offer to draft the product backlog from them. Compare the docs with the code first, so finished work isn't ticketed. Each ticket gets a story, a spec anchor, testable AC, size and dependencies. Show the list first, then create the issues in the tracker repo and place each one with `AP set <url> --status Inbox --priority .. --size .. --epic ..`.
+
+## 8. Done
+Print what was set up (repos, board URL, protection result, services, runner) and the remaining manual steps. Then explain the routine:
+- `/scrum-autopilot:sprint-start` at the start of each sprint.
+- The daily runner, or `/scrum-autopilot:daily-ticket` by hand.
+- `/scrum-autopilot:sprint-review` at the end of the sprint.

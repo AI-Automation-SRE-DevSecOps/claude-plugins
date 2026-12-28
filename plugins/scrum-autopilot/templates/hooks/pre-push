@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# scrum-autopilot pre-push hook: blocks direct pushes to protected branches and
+# branch names CI would reject. Enable once per clone: git config core.hooksPath .githooks
+# Bypass (emergencies only): git push --no-verify
+
+PROTECTED="main master develop"
+ALLOWED='^(feature|bugfix|fix|chore|refactor|docs|test|perf|hotfix)/'
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  branch="${remote_ref#refs/heads/}"
+  [ "$local_sha" = "0000000000000000000000000000000000000000" ] && continue  # branch deletion
+  for p in $PROTECTED; do
+    if [ "$branch" = "$p" ]; then
+      echo "x Direct push to '$branch' is not allowed. Push a feature/, fix/, chore/... branch and open a PR."
+      exit 1
+    fi
+  done
+  if [[ "$remote_ref" == refs/heads/* ]] && ! [[ "$branch" =~ $ALLOWED ]]; then
+    echo "x Branch '$branch' doesn't match the branch policy (feature/ bugfix/ fix/ chore/ refactor/ docs/ test/ perf/ hotfix/)."
+    exit 1
+  fi
+done
+exit 0

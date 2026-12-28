@@ -1,0 +1,796 @@
+#!/usr/bin/env python3
+"""scrum-autopilot: deterministic GitHub setup and board operations.
+
+Python 3.9+ standard library only. Every GitHub call goes through the `gh` CLI,
+so authentication is whatever `gh auth login` set up. Every setup subcommand is
+idempotent: re-running it only creates what is missing.
+
+Subcommands (run with --help for options):
+  preflight            check tools, gh login and scopes, optional sdlc-team / agent-memory
+  config-path          print the config file this workspace uses
+  repos                create missing repos, clone, add develop branch, scaffold CI/CD + hooks
+  board                create/adopt the GitHub Project, statuses, Priority/Size/Epic/Sprint fields
+  labels               create the label set in every repo
+  protect              branch rulesets (or explain why the plan can't have them)
+  items                list board items with their fields (JSON)
+  set                  add an issue to the board and set Status/Priority/Size/Epic/Sprint
+  triage               list open issues/discussions not yet on the board, with urgency (JSON)
+  sync                 move review items: merged -> Done, changes requested -> In Progress,
+                       approved + green -> merge (if enabled)
+  scheduler            install | uninstall | status of the local daily runner
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import pathlib
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+PLUGIN_ROOT = SCRIPT_DIR.parents[2]
+TEMPLATES = PLUGIN_ROOT / "templates"
+CONFIG_DIR = ".scrum-autopilot"
+CONFIG_FILE = "config.json"
+
+STATUSES = [
+    ("Inbox", "GRAY", "Product backlog: not selected for a sprint yet"),
+    ("In Design", "PURPLE", "UI work: design spec written, waiting for PO review"),
+    ("Ready for Dev", "BLUE", "Selected for the current sprint"),
+    ("In Progress", "YELLOW", "Being implemented"),
+    ("In QC", "ORANGE", "Implemented; tests and quality gate running"),
+    ("Ready for Human Review", "PINK", "PR open, waiting for a human review"),
+    ("Done", "GREEN", "Merged and accepted"),
+]
+PRIORITIES = [("P0", "RED", "Must have / urgent"), ("P1", "ORANGE", "Should have"), ("P2", "GRAY", "Nice to have")]
+SIZES = [("S", "GREEN", "Up to half a day"), ("M", "YELLOW", "About a day"), ("L", "RED", "More than a day: split it")]
+URGENT_LABELS = {"priority/urgent", "priority/high", "urgent", "critical", "high", "p0", "blocker",
+                 "severity/critical", "severity/high", "hotfix"}
+BASE_LABELS = {
+    "type/feature": ("0E8A16", "New capability"),
+    "type/bug": ("D73A4A", "Defect"),
+    "type/improvement": ("A2EEEF", "Enhancement of existing behaviour"),
+    "type/chore": ("CFD3D7", "Maintenance, no user-facing change"),
+    "type/spike": ("5319E7", "Time-boxed research ending in a decision"),
+    "component/docs": ("D4C5F9", "Surface: product documentation and specs"),
+    "component/design": ("C5DEF5", "Surface: design artifacts"),
+    "component/infra": ("5319E7", "Surface: CI/CD, hosting, repo settings"),
+    "priority/urgent": ("B60205", "Must enter the current sprint immediately"),
+    "priority/high": ("D93F0B", "Pull into the current sprint as soon as possible"),
+    "triaged": ("C2E0C6", "Already turned into a board ticket"),
+    "blocked": ("000000", "Waiting on a decision or another ticket"),
+    "human-changes": ("D93F0B", "A reviewer requested changes on the PR"),
+    "needs-design-review": ("FBCA04", "Design spec waiting for PO review"),
+}
+
+
+# --------------------------------------------------------------------------- helpers
+
+class Fail(Exception):
+    pass
+
+
+def run(cmd: list[str], check: bool = True, cwd: str | None = None, input: str | None = None) -> str:
+    p = subprocess.run(cmd, cwd=cwd, input=input, text=True, capture_output=True)
+    if check and p.returncode != 0:
+        raise Fail(f"{' '.join(cmd[:4])}... failed ({p.returncode}): {p.stderr.strip() or p.stdout.strip()}")
+    return p.stdout.strip()
+
+
+def ok(cmd: list[str], cwd: str | None = None) -> bool:
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True).returncode == 0
+
+
+def gh(*args: str, check: bool = True) -> str:
+    return run(["gh", *args], check=check)
+
+
+def gh_json(*args: str):
+    out = gh(*args)
+    return json.loads(out) if out else None
+
+
+def graphql(query: str, **variables):
+    body = json.dumps({"query": query, "variables": variables})
+    out = run(["gh", "api", "graphql", "--input", "-"], input=body)
+    data = json.loads(out)
+    if data.get("errors"):
+        raise Fail(f"GraphQL error: {data['errors']}")
+    return data["data"]
+
+
+def emit(obj) -> None:
+    print(json.dumps(obj, indent=2, default=str))
+
+
+def today() -> dt.date:
+    return dt.date.today()
+
+
+# --------------------------------------------------------------------------- config
+
+def find_config(start: pathlib.Path | None = None) -> pathlib.Path | None:
+    p = (start or pathlib.Path.cwd()).resolve()
+    for d in [p, *p.parents]:
+        f = d / CONFIG_DIR / CONFIG_FILE
+        if f.is_file():
+            return f
+    return None
+
+
+def load_config(required: bool = True) -> tuple[dict, pathlib.Path]:
+    f = find_config()
+    if not f:
+        if required:
+            raise Fail(f"No {CONFIG_DIR}/{CONFIG_FILE} found here or in a parent folder. Run /scrum-autopilot:init-project first.")
+        return {}, pathlib.Path.cwd() / CONFIG_DIR / CONFIG_FILE
+    return json.loads(f.read_text()), f
+
+
+def save_config(cfg: dict, path: pathlib.Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cfg, indent=2) + "\n")
+
+
+def workspace(path: pathlib.Path) -> pathlib.Path:
+    return path.parent.parent
+
+
+def full(cfg: dict, repo: str) -> str:
+    return repo if "/" in repo else f"{cfg['owner']}/{repo}"
+
+
+def tracker(cfg: dict) -> str:
+    return full(cfg, cfg["tracker_repo"])
+
+
+# --------------------------------------------------------------------------- preflight
+
+REQUIRED_SCOPES = {"repo", "workflow", "project", "read:org"}
+
+
+def token_scopes() -> set[str] | None:
+    p = subprocess.run(["gh", "api", "-i", "user"], capture_output=True, text=True)
+    if p.returncode != 0:
+        return None
+    for line in p.stdout.splitlines():
+        if line.lower().startswith("x-oauth-scopes:"):
+            return {s.strip() for s in line.split(":", 1)[1].split(",") if s.strip()}
+    return set()  # fine-grained / app token: no scope header
+
+
+def cmd_preflight(a) -> None:
+    res: dict = {"tools": {}, "gh": {}, "optional": {}}
+    for t in ["git", "gh", "claude", "python3", "docker", "mem"]:
+        res["tools"][t] = shutil.which(t)
+    if res["tools"]["gh"]:
+        scopes = token_scopes()
+        res["gh"]["logged_in"] = scopes is not None
+        if scopes is not None:
+            res["gh"]["login"] = gh("api", "user", "--jq", ".login", check=False)
+            res["gh"]["scopes"] = sorted(scopes)
+            # "project" implies read:project; admin:org implies read:org
+            have = set(scopes) | ({"read:org"} if "admin:org" in scopes else set())
+            missing = sorted(REQUIRED_SCOPES - have) if scopes else []
+            res["gh"]["missing_scopes"] = missing
+            if missing:
+                res["gh"]["fix"] = f"gh auth refresh -h github.com -s {','.join(missing)}"
+        else:
+            res["gh"]["fix"] = "gh auth login -h github.com -p https -w -s " + ",".join(sorted(REQUIRED_SCOPES))
+    plugins = run(["claude", "plugin", "list"], check=False) if res["tools"]["claude"] else ""
+    res["optional"]["sdlc_team_installed"] = "sdlc-team" in plugins
+    res["optional"]["sdlc_team_install"] = [
+        "claude plugin marketplace add AI-Automation-SRE-DevSecOps/claude-plugins",
+        "claude plugin install sdlc-team@sre-devsecops",
+    ]
+    res["optional"]["agent_memory_installed"] = bool(res["tools"]["mem"])
+    res["optional"]["agent_memory_install"] = [
+        "npm install -g github:AI-Automation-SRE-DevSecOps/agent-memory",
+        "mem setup --tools claude --scope project",
+    ]
+    res["ready"] = bool(res["tools"]["git"] and res["tools"]["gh"] and res["gh"].get("logged_in")
+                        and not res["gh"].get("missing_scopes"))
+    emit(res)
+
+
+# --------------------------------------------------------------------------- repos + scaffold
+
+def stacks() -> dict:
+    return json.loads((TEMPLATES / "stacks.json").read_text())
+
+
+def render(text: str, values: dict) -> str:
+    for k, v in values.items():
+        text = text.replace("{{" + k + "}}", v)
+    return text
+
+
+def indent(block: str, n: int) -> str:
+    pad = " " * n
+    return "\n".join(pad + line if line.strip() else line for line in block.splitlines())
+
+
+def scaffold_files(cfg: dict, repo: dict) -> dict[str, str]:
+    """Return {relative path: content} for one repo."""
+    st = stacks()
+    stack = st.get(repo.get("stack", ""), st["generic"])
+    kind = repo.get("type", "service")
+    ships_image = kind in ("api", "web", "worker", "service")
+    values = {
+        "REPO": repo["name"],
+        "OWNER": cfg["owner"],
+        "STACK": repo.get("stack", "generic"),
+        "TYPE": kind,
+        "SETUP": indent(stack["setup"], 6),
+        "LINT": indent(stack["lint"], 10),
+        "TEST": indent(stack["test"], 10),
+        "BUILD": indent(stack.get("build", "echo 'no build step'"), 10),
+        "VERIFY": stack["verify"],
+        "IMAGE_ENABLED": "true" if ships_image else "false",
+        "TRACKER": tracker(cfg),
+        "PROJECT_URL": cfg.get("project", {}).get("url", ""),
+    }
+    files = {
+        ".github/workflows/ci.yml": render((TEMPLATES / "workflows/ci.yml.tmpl").read_text(), values),
+        ".github/workflows/cd.yml": render((TEMPLATES / "workflows/cd.yml.tmpl").read_text(), values),
+        ".githooks/pre-push": (TEMPLATES / "hooks/pre-push").read_text(),
+        ".github/ISSUE_TEMPLATE/story.yml": (TEMPLATES / "github/ISSUE_TEMPLATE/story.yml").read_text(),
+        ".github/ISSUE_TEMPLATE/bug.yml": (TEMPLATES / "github/ISSUE_TEMPLATE/bug.yml").read_text(),
+        ".github/pull_request_template.md": render((TEMPLATES / "github/pull_request_template.md").read_text(), values),
+        ".editorconfig": (TEMPLATES / "lint/editorconfig").read_text(),
+        "AGENTS.md": render((TEMPLATES / "AGENTS.md.tmpl").read_text(), values),
+    }
+    for src, dst in stack.get("lint_files", {}).items():
+        files[dst] = (TEMPLATES / "lint" / src).read_text()
+    if repo["name"] == cfg["tracker_repo"]:
+        files["docs/definition-of-done.md"] = render((TEMPLATES / "definition-of-done.md").read_text(), values)
+        files["docs/branch-policy.md"] = (TEMPLATES / "branch-policy.md").read_text()
+    return files
+
+
+def default_branch(full_name: str) -> str:
+    return gh("repo", "view", full_name, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name")
+
+
+def cmd_repos(a) -> None:
+    cfg, cpath = load_config()
+    ws = workspace(cpath)
+    report = []
+    only = set(a.only or [])
+    for repo in cfg["repos"]:
+        if only and repo["name"] not in only:
+            continue
+        name = full(cfg, repo["name"])
+        r = {"repo": name, "actions": []}
+        created = False
+        if not ok(["gh", "repo", "view", name, "--json", "name"]):
+            if a.dry_run:
+                r["actions"].append("would create repo")
+                report.append(r)
+                continue
+            gh("repo", "create", name, f"--{cfg.get('visibility', 'private')}", "--add-readme",
+               "--description", repo.get("description", f"{repo.get('type', '')} ({repo.get('stack', '')})"))
+            created = True
+            r["actions"].append("created repo")
+        path = ws / repo.get("path", repo["name"])
+        if not path.exists():
+            if a.dry_run:
+                r["actions"].append(f"would clone into {path}")
+            else:
+                gh("repo", "clone", name, str(path))
+                r["actions"].append(f"cloned into {path}")
+        if a.dry_run:
+            report.append(r)
+            continue
+        run(["git", "fetch", "origin", "--prune"], cwd=str(path))
+        base = default_branch(name)
+        if not ok(["git", "rev-parse", "--verify", "origin/develop"], cwd=str(path)):
+            run(["git", "push", "origin", f"origin/{base}:refs/heads/develop"], cwd=str(path))
+            run(["git", "fetch", "origin"], cwd=str(path))
+            r["actions"].append("created develop")
+        gh("repo", "edit", name, "--delete-branch-on-merge", check=False)
+
+        files = scaffold_files(cfg, repo)
+        fresh = created
+        branch = "develop" if fresh else "chore/scrum-autopilot-setup"
+        if not fresh and ok(["git", "rev-parse", "--verify", f"origin/{branch}"], cwd=str(path)):
+            r["actions"].append(f"setup branch {branch} already exists; skipped scaffold (merge or delete it first)")
+            report.append(r)
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            wt = pathlib.Path(tmp) / "wt"
+            run(["git", "worktree", "add", "-B", branch, str(wt), "origin/develop"], cwd=str(path))
+            try:
+                written, skipped = [], []
+                for rel, content in files.items():
+                    dst = wt / rel
+                    if dst.exists():
+                        skipped.append(rel)
+                        continue
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_text(content)
+                    if rel.startswith(".githooks/"):
+                        dst.chmod(0o755)
+                    written.append(rel)
+                r["written"], r["kept_existing"] = written, skipped
+                if written:
+                    run(["git", "add", "-A"], cwd=str(wt))
+                    run(["git", "commit", "-m", "chore: scrum-autopilot setup (CI/CD, hooks, templates)"], cwd=str(wt))
+                    if fresh:
+                        run(["git", "push", "--no-verify", "origin", "HEAD:refs/heads/develop"], cwd=str(wt))
+                        run(["git", "push", "--no-verify", "origin", f"HEAD:refs/heads/{base}"], cwd=str(wt))
+                        r["actions"].append(f"pushed scaffold to develop and {base} (new repo)")
+                    else:
+                        run(["git", "push", "origin", f"HEAD:refs/heads/{branch}"], cwd=str(wt))
+                        url = gh("pr", "create", "-R", name, "--base", "develop", "--head", branch,
+                                 "--title", "chore: scrum-autopilot setup",
+                                 "--body", "Adds CI/CD workflows, the pre-push hook, issue/PR templates and lint config "
+                                           "from scrum-autopilot. Existing files were kept unchanged:\n\n"
+                                           + "\n".join(f"- `{s}`" for s in skipped))
+                        r["actions"].append(f"opened setup PR {url}")
+            finally:
+                run(["git", "worktree", "remove", "--force", str(wt)], cwd=str(path), check=False)
+        run(["git", "config", "core.hooksPath", ".githooks"], cwd=str(path))
+        report.append(r)
+    emit(report)
+
+
+# --------------------------------------------------------------------------- board
+
+FIELDS_Q = """query($id:ID!){ node(id:$id){ ... on ProjectV2 { url title fields(first:50){ nodes{
+  ... on ProjectV2FieldCommon { id name dataType }
+  ... on ProjectV2SingleSelectField { options { id name } }
+  ... on ProjectV2IterationField { configuration { duration startDate iterations { id title startDate duration } } }
+}}}}}"""
+
+
+def project_fields(project_id: str) -> tuple[dict, dict]:
+    node = graphql(FIELDS_Q, id=project_id)["node"]
+    return {f["name"]: f for f in node["fields"]["nodes"] if f}, {"url": node["url"], "title": node["title"]}
+
+
+def options_input(wanted, existing: list[dict], keep_extra: bool) -> list[dict]:
+    # Pass the existing option id for every kept name so items keep their value.
+    by_name = {o["name"]: o["id"] for o in existing}
+
+    def opt(n, c, d):
+        return {**({"id": by_name[n]} if n in by_name else {}), "name": n, "color": c, "description": d}
+
+    out = [opt(n, c, d) for n, c, d in wanted]
+    if keep_extra:
+        names = {n for n, _, _ in wanted}
+        out += [opt(o["name"], "GRAY", "") for o in existing if o["name"] not in names]
+    return out
+
+
+def ensure_single_select(project_id: str, fields: dict, name: str, wanted, keep_extra=True) -> None:
+    if name in fields:
+        have = [o["name"] for o in fields[name].get("options", [])]
+        if [n for n, _, _ in wanted if n not in have]:
+            graphql("""mutation($f:ID!,$o:[ProjectV2SingleSelectFieldOptionInput!]){
+              updateProjectV2Field(input:{fieldId:$f, singleSelectOptions:$o}){ clientMutationId }}""",
+                    f=fields[name]["id"], o=options_input(wanted, fields[name]["options"], keep_extra))
+    else:
+        graphql("""mutation($p:ID!,$n:String!,$o:[ProjectV2SingleSelectFieldOptionInput!]){
+          createProjectV2Field(input:{projectId:$p, dataType:SINGLE_SELECT, name:$n, singleSelectOptions:$o}){ clientMutationId }}""",
+                p=project_id, n=name, o=[{"name": n, "color": c, "description": d} for n, c, d in wanted])
+
+
+def next_monday() -> dt.date:
+    d = today()
+    return d + dt.timedelta(days=(7 - d.weekday()) % 7 or 7)
+
+
+def cmd_board(a) -> None:
+    cfg, cpath = load_config()
+    proj = cfg.setdefault("project", {})
+    new_project = False
+    if not proj.get("id"):
+        if proj.get("number"):
+            proj["id"] = gh("project", "view", str(proj["number"]), "--owner", cfg["owner"], "--format", "json", "--jq", ".id")
+        else:
+            out = gh_json("project", "create", "--owner", cfg["owner"], "--title", proj.get("title") or cfg["owner"],
+                          "--format", "json")
+            proj["number"], proj["id"] = out["number"], out["id"]
+            new_project = True
+    pid = proj["id"]
+    fields, meta = project_fields(pid)
+    proj["url"], proj["title"] = meta["url"], meta["title"]
+
+    # Status: a fresh project's default "Todo" is dropped; an adopted board keeps its extra columns.
+    ensure_single_select(pid, fields, "Status", STATUSES, keep_extra=not new_project)
+    ensure_single_select(pid, fields, "Priority", PRIORITIES)
+    ensure_single_select(pid, fields, "Size", SIZES)
+    epics = [(e, "BLUE", "") for e in cfg.get("epics", [])]
+    if epics:
+        ensure_single_select(pid, fields, "Epic", epics)
+    fields, _ = project_fields(pid)
+    if "Sprint" not in fields:
+        weeks = int(cfg.get("sprint", {}).get("length_weeks", 2))
+        start = dt.date.fromisoformat(cfg.get("sprint", {}).get("start_date") or next_monday().isoformat())
+        iters = [{"title": f"Sprint {i + 1}", "startDate": (start + dt.timedelta(weeks=weeks * i)).isoformat(),
+                  "duration": weeks * 7} for i in range(6)]
+        graphql("""mutation($p:ID!,$c:ProjectV2IterationFieldConfigurationInput!){
+          createProjectV2Field(input:{projectId:$p, dataType:ITERATION, name:"Sprint", iterationConfiguration:$c}){ clientMutationId }}""",
+                p=pid, c={"startDate": start.isoformat(), "duration": weeks * 7, "iterations": iters})
+        fields, _ = project_fields(pid)
+    for repo in cfg["repos"]:
+        gh("project", "link", str(proj["number"]), "--owner", cfg["owner"], "--repo", full(cfg, repo["name"]), check=False)
+    proj["fields"] = {
+        n: {"id": f["id"], **({"options": {o["name"]: o["id"] for o in f["options"]}} if f.get("options") else {})}
+        for n, f in fields.items() if n in ("Status", "Priority", "Size", "Epic", "Sprint")
+    }
+    save_config(cfg, cpath)
+    emit({"project": proj["url"], "number": proj["number"], "created": new_project,
+          "fields": sorted(proj["fields"]),
+          "manual_steps": [
+              "Views can't be created through the API: in the board add a Board view grouped by Status "
+              "filtered to `sprint:@current`, a Backlog table sorted by Priority, and a Roadmap by Sprint.",
+              "Workflows tab: keep 'Item closed' and 'Pull request merged' -> Done enabled; set 'Item added' -> Inbox.",
+          ]})
+
+
+# --------------------------------------------------------------------------- labels
+
+def cmd_labels(a) -> None:
+    cfg, _ = load_config()
+    labels = dict(BASE_LABELS)
+    for repo in cfg["repos"]:
+        labels.setdefault(f"component/{repo.get('type', 'service')}", ("5319E7", f"Surface: {repo['name']}"))
+    for repo in cfg["repos"]:
+        for name, (color, desc) in labels.items():
+            gh("label", "create", name, "-R", full(cfg, repo["name"]), "--color", color, "--description", desc, "--force")
+    emit({"repos": [r["name"] for r in cfg["repos"]], "labels": sorted(labels)})
+
+
+# --------------------------------------------------------------------------- protect
+
+def plan_name(cfg: dict) -> str:
+    if cfg.get("owner_type") == "user":
+        return gh("api", "user", "--jq", ".plan.name", check=False) or "unknown"
+    return gh("api", f"orgs/{cfg['owner']}", "--jq", ".plan.name", check=False) or "unknown"
+
+
+def ruleset_body(cfg: dict) -> dict:
+    prot = cfg.get("protection", {})
+    rules = [
+        {"type": "deletion"},
+        {"type": "non_fast_forward"},
+        {"type": "pull_request", "parameters": {
+            "required_approving_review_count": int(prot.get("required_reviews", 1)),
+            "dismiss_stale_reviews_on_push": True, "require_code_owner_review": False,
+            "require_last_push_approval": False, "required_review_thread_resolution": False}},
+        {"type": "required_status_checks", "parameters": {
+            "strict_required_status_checks_policy": False,
+            "required_status_checks": [{"context": c} for c in prot.get("required_checks", ["check-source-branch", "test"])]}},
+    ]
+    body = {"name": "scrum-autopilot-protected-branches", "target": "branch", "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH", "refs/heads/main", "refs/heads/master",
+                                                    "refs/heads/develop"], "exclude": []}},
+            "rules": rules, "bypass_actors": []}
+    if prot.get("reviewer_mode", "admin-bypass") == "admin-bypass":
+        # Repository admins may merge a PR without the approval (bypass_mode pull_request: never direct pushes).
+        body["bypass_actors"] = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request"}]
+    return body
+
+
+def cmd_protect(a) -> None:
+    cfg, _ = load_config()
+    plan = plan_name(cfg)
+    out = {"plan": plan, "repos": []}
+    for repo in cfg["repos"]:
+        name = full(cfg, repo["name"])
+        vis = gh("repo", "view", name, "--json", "visibility", "--jq", ".visibility").lower()
+        entry = {"repo": name, "visibility": vis}
+        if vis != "public" and plan in ("free", "unknown"):
+            entry["result"] = ("unavailable: rulesets on private repos need GitHub Team/Pro (plan is "
+                               f"{plan}); the pre-push hook and CI check-source-branch are the only guardrails")
+        elif a.dry_run:
+            entry["result"] = "would apply ruleset"
+        else:
+            existing = gh_json("api", f"repos/{name}/rulesets") or []
+            body = json.dumps(ruleset_body(cfg))
+            match = [r for r in existing if r["name"] == "scrum-autopilot-protected-branches"]
+            if match:
+                run(["gh", "api", "-X", "PUT", f"repos/{name}/rulesets/{match[0]['id']}", "--input", "-"], input=body)
+                entry["result"] = "ruleset updated"
+            else:
+                run(["gh", "api", "-X", "POST", f"repos/{name}/rulesets", "--input", "-"], input=body)
+                entry["result"] = "ruleset created"
+        out["repos"].append(entry)
+    emit(out)
+
+
+# --------------------------------------------------------------------------- board items
+
+def board_items(cfg: dict) -> list[dict]:
+    p = cfg["project"]
+    data = gh_json("project", "item-list", str(p["number"]), "--owner", cfg["owner"], "--limit", "1000", "--format", "json")
+    items = []
+    for it in data.get("items", []):
+        c = it.get("content") or {}
+        sprint = it.get("sprint")
+        items.append({
+            "item_id": it["id"], "type": c.get("type"), "number": c.get("number"), "title": c.get("title"),
+            "url": c.get("url"), "repo": c.get("repository"), "status": it.get("status"),
+            "priority": it.get("priority"), "size": it.get("size"), "epic": it.get("epic"),
+            "sprint": sprint.get("title") if isinstance(sprint, dict) else sprint, "labels": it.get("labels") or [],
+        })
+    return items
+
+
+def current_iteration(cfg: dict) -> dict | None:
+    f = cfg["project"]["fields"].get("Sprint")
+    if not f:
+        return None
+    fields, _ = project_fields(cfg["project"]["id"])
+    conf = fields.get("Sprint", {}).get("configuration") or {}
+    t = today()
+    for it in conf.get("iterations", []):
+        start = dt.date.fromisoformat(it["startDate"])
+        if start <= t < start + dt.timedelta(days=it["duration"]):
+            return it
+    return None
+
+
+def cmd_items(a) -> None:
+    cfg, _ = load_config()
+    items = board_items(cfg)
+    if a.status:
+        items = [i for i in items if i["status"] in a.status]
+    if a.current_sprint:
+        cur = current_iteration(cfg)
+        items = [i for i in items if cur and i["sprint"] == cur["title"]] if cur else items
+    order = {"P0": 0, "P1": 1, "P2": 2}
+    items.sort(key=lambda i: (order.get(i["priority"] or "", 9), i["number"] or 0))
+    emit(items)
+
+
+def resolve_issue_url(cfg: dict, ref: str) -> str:
+    if ref.startswith("http"):
+        return ref
+    m = re.fullmatch(r"(?:([\w.-]+/[\w.-]+)#)?(\d+)", ref)
+    if not m:
+        raise Fail(f"Can't read issue reference {ref!r}; use a URL, owner/repo#n or n (tracker repo)")
+    return f"https://github.com/{m.group(1) or tracker(cfg)}/issues/{m.group(2)}"
+
+
+def set_fields(cfg: dict, url: str, status=None, priority=None, size=None, epic=None, sprint=None) -> dict:
+    p = cfg["project"]
+    item_id = gh_json("project", "item-add", str(p["number"]), "--owner", cfg["owner"], "--url", url, "--format", "json")["id"]
+    done = {}
+    for field, value in (("Status", status), ("Priority", priority), ("Size", size), ("Epic", epic)):
+        if not value:
+            continue
+        f = p["fields"].get(field)
+        if not f or value not in f.get("options", {}):
+            raise Fail(f"{field} has no option {value!r} (options: {sorted((f or {}).get('options', {}))})")
+        gh("project", "item-edit", "--id", item_id, "--project-id", p["id"], "--field-id", f["id"],
+           "--single-select-option-id", f["options"][value])
+        done[field] = value
+    if sprint:
+        if sprint == "current":
+            it = current_iteration(cfg)
+        else:
+            fields, _ = project_fields(p["id"])
+            it = next((i for i in fields.get("Sprint", {}).get("configuration", {}).get("iterations", [])
+                       if i["title"] == sprint), None)
+        if not it:
+            raise Fail(f"No Sprint iteration {sprint!r} (is the Sprint field set up and is today inside a sprint?)")
+        gh("project", "item-edit", "--id", item_id, "--project-id", p["id"], "--field-id",
+           p["fields"]["Sprint"]["id"], "--iteration-id", it["id"])
+        done["Sprint"] = it["title"]
+    return {"url": url, "item_id": item_id, "set": done}
+
+
+def cmd_set(a) -> None:
+    cfg, _ = load_config()
+    emit(set_fields(cfg, resolve_issue_url(cfg, a.issue), a.status, a.priority, a.size, a.epic, a.sprint))
+
+
+# --------------------------------------------------------------------------- triage
+
+DISC_Q = """query($o:String!,$r:String!){ repository(owner:$o,name:$r){ discussions(first:50, states:OPEN){ nodes{
+  number title url body isAnswered category{ name isAnswerable } labels(first:20){ nodes{ name } } }}}}"""
+
+
+def cmd_triage(a) -> None:
+    cfg, _ = load_config()
+    on_board = {i["url"] for i in board_items(cfg)}
+    out = []
+    for repo in cfg["repos"]:
+        name = full(cfg, repo["name"])
+        for iss in gh_json("issue", "list", "-R", name, "--state", "open", "--limit", "200",
+                           "--json", "number,title,url,labels,author,createdAt") or []:
+            labels = {l["name"].lower() for l in iss["labels"]}
+            if iss["url"] in on_board or "triaged" in labels:
+                continue
+            out.append({"kind": "issue", "repo": name, "number": iss["number"], "title": iss["title"],
+                        "url": iss["url"], "labels": sorted(labels), "author": iss["author"]["login"],
+                        "urgent": bool(labels & URGENT_LABELS)})
+        if gh("repo", "view", name, "--json", "hasDiscussionsEnabled", "--jq", ".hasDiscussionsEnabled") == "true":
+            owner, rname = name.split("/")
+            for d in graphql(DISC_Q, o=owner, r=rname)["repository"]["discussions"]["nodes"]:
+                labels = {l["name"].lower() for l in d["labels"]["nodes"]}
+                if "triaged" in labels or (d["category"]["isAnswerable"] and d["isAnswered"]):
+                    continue
+                linked = gh("search", "issues", "--repo", tracker(cfg), d["url"], "--json", "number", "--jq", "length",
+                            check=False)
+                if linked not in ("", "0"):
+                    continue
+                out.append({"kind": "discussion", "repo": name, "number": d["number"], "title": d["title"],
+                            "url": d["url"], "category": d["category"]["name"], "labels": sorted(labels),
+                            "urgent": bool(labels & URGENT_LABELS)})
+    if a.urgent_only:
+        out = [o for o in out if o["urgent"]]
+    emit(out)
+
+
+# --------------------------------------------------------------------------- sync (review -> done)
+
+def linked_prs(cfg: dict, issue_url: str) -> list[dict]:
+    m = re.search(r"github.com/([^/]+/[^/]+)/issues/(\d+)", issue_url)
+    repo_full, num = m.group(1), m.group(2)
+    pat = re.compile(rf"({re.escape(repo_full)}#{num}\b|{re.escape(issue_url)}\b)", re.I)
+    local = re.compile(rf"(?<![\w/])#{num}\b")
+    prs = []
+    for repo in cfg["repos"]:
+        name = full(cfg, repo["name"])
+        for pr in gh_json("pr", "list", "-R", name, "--state", "all", "--limit", "100", "--json",
+                          "number,url,state,body,reviewDecision,isDraft,baseRefName,statusCheckRollup") or []:
+            body = pr.get("body") or ""
+            if pat.search(body) or (name == repo_full and local.search(body)):
+                prs.append({**pr, "repo": name})
+    return prs
+
+
+def checks_green(pr: dict) -> bool:
+    for c in pr.get("statusCheckRollup") or []:
+        state = (c.get("conclusion") or c.get("state") or "").upper()
+        if state not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+            return False
+    return True
+
+
+def cmd_sync(a) -> None:
+    cfg, _ = load_config()
+    auto_merge = cfg.get("delivery", {}).get("auto_merge_on_approval", True)
+    method = cfg.get("delivery", {}).get("merge_method", "squash")
+    report = []
+    for it in board_items(cfg):
+        if it["status"] not in ("Ready for Human Review", "In QC") or it["type"] != "Issue":
+            continue
+        prs = [p for p in linked_prs(cfg, it["url"]) if p["state"] != "CLOSED"]
+        if not prs:
+            continue
+        r = {"issue": it["url"], "title": it["title"], "prs": [p["url"] for p in prs]}
+        open_prs = [p for p in prs if p["state"] == "OPEN"]
+        if any(p["reviewDecision"] == "CHANGES_REQUESTED" for p in open_prs):
+            if not a.dry_run:
+                set_fields(cfg, it["url"], status="In Progress")
+                gh("issue", "edit", it["url"], "--add-label", "human-changes", check=False)
+            r["action"] = "changes requested -> In Progress (+human-changes)"
+        else:
+            if auto_merge and open_prs and all(p["reviewDecision"] == "APPROVED" and not p["isDraft"] and checks_green(p)
+                                               for p in open_prs):
+                for p in open_prs:
+                    if not a.dry_run:
+                        gh("pr", "merge", p["url"], f"--{method}", "--delete-branch")
+                    p["state"] = "MERGED"
+                r["merged"] = [p["url"] for p in open_prs]
+            if all(p["state"] == "MERGED" for p in prs):
+                if not a.dry_run:
+                    gh("issue", "close", it["url"], "--reason", "completed",
+                       "--comment", "All linked PRs are merged: " + ", ".join(p["url"] for p in prs), check=False)
+                    set_fields(cfg, it["url"], status="Done")
+                    gh("issue", "edit", it["url"], "--remove-label", "human-changes", check=False)
+                r["action"] = "merged -> Done"
+            else:
+                r["action"] = "waiting for review" + ("" if auto_merge else " (auto-merge off)")
+        report.append(r)
+    emit(report)
+
+
+# --------------------------------------------------------------------------- scheduler
+
+def slug(cfg: dict) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", f"{cfg['owner']}-{cfg.get('project', {}).get('number', '')}".lower()).strip("-")
+
+
+def cmd_scheduler(a) -> None:
+    cfg, cpath = load_config()
+    ws = workspace(cpath)
+    sch = cfg.setdefault("scheduler", {})
+    label = f"com.scrum-autopilot.{slug(cfg)}"
+    script = cpath.parent / "bin" / "run-daily.sh"
+    logs = cpath.parent / "logs"
+    plist = pathlib.Path.home() / "Library/LaunchAgents" / f"{label}.plist"
+    system = platform.system()
+    if a.action == "status":
+        res = {"enabled": sch.get("enabled", False), "script": str(script), "logs": str(logs)}
+        if system == "Darwin":
+            res["launchd"] = ok(["launchctl", "list", label])
+        else:
+            res["cron"] = label in run(["crontab", "-l"], check=False)
+        emit(res)
+        return
+    if a.action == "uninstall":
+        if system == "Darwin":
+            run(["launchctl", "bootout", f"gui/{os.getuid()}", str(plist)], check=False)
+            plist.unlink(missing_ok=True)
+        else:
+            cur = run(["crontab", "-l"], check=False)
+            run(["crontab", "-"], input="\n".join(l for l in cur.splitlines() if label not in l) + "\n")
+        sch["enabled"] = False
+        save_config(cfg, cpath)
+        emit({"uninstalled": label})
+        return
+    claude = shutil.which("claude") or "claude"
+    values = {
+        "WORKSPACE": str(ws), "CLAUDE": claude, "LOG_DIR": str(logs), "LABEL": label,
+        "START_HOUR": str(sch.get("start_hour", 8)), "END_HOUR": str(sch.get("end_hour", 22)),
+        "WEEKDAYS_ONLY": "1" if sch.get("weekdays_only") else "0",
+        "PERMISSION_MODE": sch.get("permission_mode", "auto"),
+        "PATH_VALUE": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+    }
+    script.parent.mkdir(parents=True, exist_ok=True)
+    logs.mkdir(parents=True, exist_ok=True)
+    script.write_text(render((TEMPLATES / "scheduler/run-daily.sh.tmpl").read_text(), values))
+    script.chmod(0o755)
+    every = int(sch.get("every_hours", 2))
+    if system == "Darwin":
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        plist.write_text(render((TEMPLATES / "scheduler/launchd.plist.tmpl").read_text(),
+                                {**values, "SCRIPT": str(script), "INTERVAL": str(every * 3600)}))
+        run(["launchctl", "bootout", f"gui/{os.getuid()}", str(plist)], check=False)
+        run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist)])
+        where = str(plist)
+    else:
+        cur = run(["crontab", "-l"], check=False)
+        lines = [l for l in cur.splitlines() if label not in l]
+        lines.append(f"0 */{every} * * * {script} # {label}")
+        run(["crontab", "-"], input="\n".join(lines) + "\n")
+        where = "crontab"
+    sch["enabled"] = True
+    save_config(cfg, cpath)
+    emit({"installed": label, "every_hours": every, "window": f"{values['START_HOUR']}:00-{values['END_HOUR']}:00",
+          "runner": str(script), "registered_in": where, "logs": str(logs),
+          "run_now": str(script)})
+
+
+# --------------------------------------------------------------------------- main
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="autopilot.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("preflight").set_defaults(fn=cmd_preflight)
+    sub.add_parser("config-path").set_defaults(fn=lambda a: print(find_config() or ""))
+    p = sub.add_parser("repos"); p.add_argument("--only", nargs="*"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_repos)
+    sub.add_parser("board").set_defaults(fn=cmd_board)
+    sub.add_parser("labels").set_defaults(fn=cmd_labels)
+    p = sub.add_parser("protect"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_protect)
+    p = sub.add_parser("items"); p.add_argument("--status", nargs="*"); p.add_argument("--current-sprint", action="store_true"); p.set_defaults(fn=cmd_items)
+    p = sub.add_parser("set")
+    p.add_argument("issue", help="issue URL, owner/repo#n, or n in the tracker repo")
+    p.add_argument("--status"); p.add_argument("--priority"); p.add_argument("--size"); p.add_argument("--epic")
+    p.add_argument("--sprint", help="'current' or an iteration title")
+    p.set_defaults(fn=cmd_set)
+    p = sub.add_parser("triage"); p.add_argument("--urgent-only", action="store_true"); p.set_defaults(fn=cmd_triage)
+    p = sub.add_parser("sync"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_sync)
+    p = sub.add_parser("scheduler"); p.add_argument("action", choices=["install", "uninstall", "status"]); p.set_defaults(fn=cmd_scheduler)
+    a = ap.parse_args()
+    try:
+        a.fn(a)
+    except Fail as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
