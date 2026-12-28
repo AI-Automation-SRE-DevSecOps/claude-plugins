@@ -400,7 +400,13 @@ def cmd_repos(a) -> None:
         created, path = got
         base = ensure_develop(cfg, repo, path, a.dry_run, r)
         files = scaffold_files(cfg, repo)
-        # A file on either develop or the default branch counts as present (avoids add/add conflicts at release).
+        if r.get("develop_behind"):
+            # The sync PR changes develop's files (it may even delete some), so planning the scaffold now would
+            # conflict with it. Merge the sync PR first, then re-run `repos`.
+            r["actions"].append("scaffold deferred until the sync PR is merged; then re-run: autopilot.py repos")
+            continue
+        # develop has caught up: a file on either develop or the default branch counts as present
+        # (avoids add/add conflicts at release).
         tree = set(branch_tree(path, f"origin/{base}"))
         if ok(["git", "rev-parse", "--verify", "origin/develop"], cwd=str(path)):
             tree |= set(branch_tree(path, "origin/develop"))
@@ -428,7 +434,7 @@ def cmd_repos(a) -> None:
 FIELDS_Q = """query($id:ID!){ node(id:$id){ ... on ProjectV2 { url title fields(first:50){ nodes{
   ... on ProjectV2FieldCommon { id name dataType }
   ... on ProjectV2SingleSelectField { options { id name } }
-  ... on ProjectV2IterationField { configuration { duration startDate iterations { id title startDate duration } } }
+  ... on ProjectV2IterationField { configuration { duration iterations { id title startDate duration } } }
 }}}}}"""
 
 
