@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.1.2
+- `board`: fix the iteration-field query (`configuration` has no `startDate`), which made `board` fail on every project.
 - `repos`: when `develop` is behind the default branch, open the sync PR and defer the setup scaffold until it is merged. The sync can change or delete files on `develop` (for example workflows removed on `main`), so planning the scaffold before it would miss files or conflict with it.
 
 ## 0.1.1
