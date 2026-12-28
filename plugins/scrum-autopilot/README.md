@@ -18,6 +18,7 @@ This page walks through a project from scratch. For every command it shows what 
 8. [Reference: `autopilot.py`](#8-reference-autopilotpy)
 9. [Reference: workspace files](#9-reference-workspace-files)
 10. [Troubleshooting](#10-troubleshooting)
+11. [One ticket end to end: every command](#11-one-ticket-end-to-end-every-command)
 
 ---
 
@@ -409,59 +410,22 @@ Claude reads the spec docs, compares them with the code so it doesn't ticket fin
 }
 ```
 
-You review the whole list first. Then Claude creates each ticket with this code. It's safe to re-run: an issue whose title already starts with `[<id>]` is reused, not duplicated.
+You review the whole list first. Then, for each approved item, Claude runs three commands. A re-run is safe: an issue whose title already starts with `[<id>]` is reused, not created again.
 
-```python
-import json, subprocess
-
-def gh(*args):
-    return subprocess.check_output(["gh", *args], text=True).strip()
-
-REPO = "acme-org/acme-spec"            # tracker repo
-AP = "<plugin>/skills/scrum-autopilot/scripts/autopilot.py"
-TYPE = {"feature": "type/feature", "improvement": "type/improvement", "spike": "type/spike", "chore": "type/chore"}
-
-def body(it, idmap):
-    deps = ", ".join(f"#{idmap[d]} ({d})" if d in idmap else d for d in it["deps"]) or "none"
-    ac = "\n".join(f"- [ ] {a}" for a in it["ac"])
-    return f"""## User story
-{it['story']}
-
-## Spec anchor
-{it['anchor']}
-
-## Acceptance criteria
-{ac}
-
-## Details
-- **Backlog ID:** {it['id']} · **Epic:** {it['epic']} · **Priority:** {it['pri']} · **Size:** {it['size']}
-- **Repos touched:** {', '.join(it['comp'])}
-- **Depends on:** {deps}
-"""
-
-# Existing tickets, by backlog id, so a re-run doesn't duplicate them
-existing = json.loads(gh("issue", "list", "-R", REPO, "--state", "all", "--limit", "500", "--json", "number,title,url"))
-by_id = {e["title"][1:].split("]")[0]: e for e in existing if e["title"].startswith("[")}
-idmap = {k: v["number"] for k, v in by_id.items()}
-
-for it in items:                                    # items = the approved list
-    if it["id"] in by_id:
-        url = by_id[it["id"]]["url"]
-    else:
-        args = ["issue", "create", "-R", REPO, "--title", f"[{it['id']}] {it['title']}", "--body", body(it, idmap)]
-        for label in [TYPE[it["type"]]] + [f"component/{c}" for c in it["comp"]]:
-            args += ["--label", label]
-        url = gh(*args)                              # prints the new issue URL
-    idmap[it["id"]] = int(url.rstrip("/").split("/")[-1])
-    # Put it on the board as Inbox with its fields
-    subprocess.run(["python3", AP, "set", url, "--status", "Inbox",
-                    "--priority", it["pri"], "--size", it["size"], "--epic", it["epic"]], check=True)
-
-# Second pass: now that every ticket has a number, rewrite "Depends on" as real issue links
-for it in items:
-    if it["deps"]:
-        gh("issue", "edit", str(idmap[it["id"]]), "-R", REPO, "--body", body(it, idmap))
-```
+1. **Create the issue** in the tracker repo, with the type and component labels:
+   ```bash
+   gh issue create -R acme-org/acme-spec --title "[INFRA-01] acme-api CI: ..." \
+     --body "<user story, spec anchor, acceptance criteria, depends on>" \
+     --label type/feature --label component/infra --label component/api
+   ```
+2. **Put it on the board** with its fields:
+   ```bash
+   autopilot.py set <issue url> --status Inbox --priority P0 --size M --epic Infra
+   ```
+3. **Link its dependencies.** Once every item has an issue number, Claude rewrites "Depends on: INFRA-03" in the body as "Depends on: #9 (INFRA-03)":
+   ```bash
+   gh issue edit 7 -R acme-org/acme-spec --body "<same body with real #links>"
+   ```
 
 `set` prints:
 
@@ -663,3 +627,28 @@ acme/                            ← where you ran init-project
 | Claude refuses to merge in chat | `settings.json` denies `gh pr merge` | Remove that rule; the runner blocks merging on its own |
 | Pause everything | | `touch .scrum-autopilot/PAUSED` |
 | Remove the runner | | `autopilot.py scheduler uninstall` |
+
+## 11. One ticket end to end: every command
+
+This follows one ticket, `[INFRA-02] acme-app CI: activate analyze/test + build signed Android/iOS artifacts`, from creation to production. Every other ticket goes through the same steps; only the repo, the branch name and the verify command change. Here the ticket is issue **#8** in the tracker repo `acme-org/acme-spec`, the code lives in `acme-app`, and it depends on `[INFRA-03]` (#9). `autopilot.py` is shortened to `AP`.
+
+| # | Step | Who / when | Command | Result on the board or GitHub |
+|---|---|---|---|---|
+| 1 | Create the ticket | Claude, backlog drafting | `gh issue create -R acme-org/acme-spec --title "[INFRA-02] ..." --body "<story, AC, deps>" --label type/feature --label component/app --label component/infra` | Issue #8 exists |
+| 2 | Put it on the board | Claude, right after | `AP set 8 --status Inbox --priority P0 --size M --epic Infra` | Card in **Inbox** with P0 · M · Infra |
+| 3 | Link dependencies | Claude, after all tickets exist | `gh issue edit 8 -R acme-org/acme-spec --body "<... Depends on: #9 (INFRA-03)>"` | Body links #9 |
+| 4 | Plan the sprint | You confirm in `/scrum-autopilot:sprint-start` | `AP set 8 --status "Ready for Dev" --sprint current` | Card in **Ready for Dev**, Sprint = Sprint 1 |
+| 5 | Pick it | Runner, `/scrum-autopilot:daily-ticket` | `AP sync` · `AP triage --urgent-only` · `AP items --status "Ready for Dev" --current-sprint` | #8 is chosen once #9 is Done and it isn't `blocked` |
+| 6 | Claim it | Runner | `AP set 8 --status "In Progress"` · `gh issue edit 8 -R acme-org/acme-spec --add-assignee @me` · `gh issue comment 8 -R acme-org/acme-spec --body "<what and how>"` | Card in **In Progress**, assigned, stand-up comment posted |
+| 7 | Design gate | Runner | none: CI work has no screens, so the gate is skipped. For a UI ticket: write `design/specs/8-<slug>.md`, `gh pr create` into the spec repo, `AP set 8 --status "In Design"` | (UI tickets only) card in **In Design** until you merge the spec |
+| 8 | Branch | Runner | `git -C acme-app fetch origin` · `git -C acme-app switch -c feature/8-app-ci origin/develop` | Branch `feature/8-app-ci` |
+| 9 | Build | Runner | `/sdlc-team:deliver` with the issue text, repo path and Definition of Done (or the built-in flow) | Code and tests committed on the branch |
+| 10 | Quality check | Runner | `AP set 8 --status "In QC"` · `flutter pub get && flutter analyze && flutter test` (the verify command in `acme-app/AGENTS.md`) | Card in **In QC**; every AC has evidence. After 3 failed rounds: `gh issue edit 8 --add-label blocked` |
+| 11 | Open the PR | Runner | `git -C acme-app push -u origin feature/8-app-ci` · `gh pr create -R acme-org/acme-app --base develop --title "feat(ci): ..." --body "Closes acme-org/acme-spec#8 + test evidence"` · `AP set 8 --status "Ready for Human Review"` · `gh issue comment 8 --body "<PR link, what was built and tested>"` | PR open; card in **Ready for Human Review** |
+| 12 | CI | GitHub Actions, on the PR | `.github/workflows/ci.yml`: `check-source-branch` → `test` (analyze, test, build) → `image` (only for api/web/worker repos with a Dockerfile) | Checks on the PR |
+| 13 | Review | **You** | Accept: merge on GitHub, or tell Claude "merge PR 12" (`gh pr merge 12 -R acme-org/acme-app --squash --delete-branch`). Changes: comment on the PR, then set the card to **In Progress** with the `human-changes` label | PR merged into `develop`, or back to Claude |
+| 14 | Done | Runner, next run | `AP sync`: it finds the PR by `Closes acme-org/acme-spec#8` and sees it merged, then runs `gh issue close 8 --reason completed` and sets Status **Done** | Issue closed; card in **Done** |
+| 15 | Staging deploy | GitHub Actions, on the merge | `.github/workflows/cd.yml` on push to `develop`: builds `ghcr.io/acme-org/acme-app:sha-<sha>`, runs `deploy/deploy.sh staging <image>` if it exists | Staging updated |
+| 16 | Release | You approve in `/scrum-autopilot:sprint-review` | `gh pr create -R acme-org/acme-app --base main --head develop --title "release: Sprint 1" --body "<release notes, rollback>"` · you merge · `gh run watch` | CD on `main` deploys production |
+
+If the usage limit runs out between steps 6 and 11, the runner pushes work in progress to the branch and posts a hand-off comment (`gh issue comment 8 --body "<step reached, what's left, branch>"`). The next run continues from there.
