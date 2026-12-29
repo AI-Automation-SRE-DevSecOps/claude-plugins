@@ -15,8 +15,11 @@ Subcommands (run with --help for options):
   items                list board items with their fields (JSON)
   set                  add an issue to the board and set Status/Priority/Size/Epic/Sprint
   triage               list open issues/discussions not yet on the board, with urgency (JSON)
-  sync                 move review items: merged -> Done, changes requested -> In Progress,
-                       approved + green -> merge (if enabled)
+  sync                 In QC: green PR -> merge into develop -> Ready for Human Review; CI failure, conflict or
+                       change request -> In Progress. Hotfixes and releases -> Done once CD on main passes
+  release              end of sprint: develop -> main PR per repo with only Approved tickets (others reverted)
+  sprint-next          start the next sprint: Sprint N+1 starts today, later sprints follow
+  status-update        post a board status update (sprint goal) for the current sprint
   scheduler            install | uninstall | status of the local daily runner
 """
 from __future__ import annotations
@@ -42,12 +45,14 @@ CONFIG_FILE = "config.json"
 
 STATUSES = [
     ("Inbox", "GRAY", "Product backlog: not selected for a sprint yet"),
+    ("Refined", "RED", "PO found a problem after testing: reworked next sprint (hotfix now if High/Urgent)"),
     ("In Design", "PURPLE", "UI work: design spec written, waiting for PO review"),
     ("Ready for Dev", "BLUE", "Selected for the current sprint"),
     ("In Progress", "YELLOW", "Being implemented"),
-    ("In QC", "ORANGE", "Implemented; tests and quality gate running"),
-    ("Ready for Human Review", "PINK", "PR open, waiting for a human review"),
-    ("Done", "GREEN", "Merged and accepted"),
+    ("In QC", "ORANGE", "PR open: quality gate and CI running; merges into develop when green"),
+    ("Ready for Human Review", "PINK", "Merged into develop and on staging: PO tests it, then moves it to Approved or Refined"),
+    ("Approved", "GREEN", "PO accepted it on staging: ships in the end-of-sprint release"),
+    ("Done", "GREEN", "Released to production and CD passed"),
 ]
 PRIORITIES = [("P0", "RED", "Must have / urgent"), ("P1", "ORANGE", "Should have"), ("P2", "GRAY", "Nice to have")]
 SIZES = [("S", "GREEN", "Up to half a day"), ("M", "YELLOW", "About a day"), ("L", "RED", "More than a day: split it")]
@@ -68,6 +73,10 @@ BASE_LABELS = {
     "blocked": ("000000", "Waiting on a decision or another ticket"),
     "human-changes": ("D93F0B", "A reviewer requested changes on the PR"),
     "needs-design-review": ("FBCA04", "Design spec waiting for PO review"),
+    "ci-failed": ("D73A4A", "CI failed on the ticket's PR: Claude fixes it first"),
+    "merge-conflict": ("D73A4A", "The ticket's PR conflicts with its base branch"),
+    "cd-failed": ("B60205", "Deployment failed after merge"),
+    "hotfix": ("B60205", "Fixed on main as a hotfix in the current sprint"),
 }
 
 
@@ -350,7 +359,24 @@ def ensure_develop(cfg: dict, repo: dict, path: pathlib.Path, dry: bool, r: dict
             run(["git", "fetch", "origin"], cwd=str(path))
             r["actions"].append(f"created develop from {base}")
         return base
-    ahead = int(run(["git", "rev-list", "--count", f"origin/develop..origin/{base}"], cwd=str(path)) or 0)
+    # Commits on the default branch whose change develop lacks: skip merges (release merges), release reverts
+    # and patches develop already has (hotfixes cherry-picked back).
+    ahead = 0
+    for line in run(["git", "cherry", "origin/develop", f"origin/{base}"], cwd=str(path)).splitlines():
+        sign, sha = line.split()[:2]
+        if sign != "+" or len(run(["git", "rev-list", "--parents", "-n1", sha], cwd=str(path)).split()) > 2:
+            continue
+        if run(["git", "log", "-1", "--format=%s", sha], cwd=str(path)).startswith('Revert "'):
+            continue
+        ahead += 1
+    has_reverts = bool(run(["git", "log", "--format=%H", "--grep=This reverts commit",
+                            f"origin/develop..origin/{base}"], cwd=str(path)))
+    if ahead and has_reverts:
+        # Merging main into develop would carry the release reverts and drop unapproved work from develop.
+        r["develop_behind"] = ahead
+        r["actions"].append(f"{base} has {ahead} commits develop lacks (hotfixes?). Don't merge {base} into develop: "
+                            "it would carry release reverts. Cherry-pick them onto a fix/ branch into develop.")
+        return base
     if ahead:
         # Work landed on the default branch directly; tickets branch from develop, so develop must catch up first.
         r["develop_behind"] = ahead
@@ -473,7 +499,8 @@ def cmd_repos(a) -> None:
 FIELDS_Q = """query($id:ID!){ node(id:$id){ ... on ProjectV2 { url title fields(first:50){ nodes{
   ... on ProjectV2FieldCommon { id name dataType }
   ... on ProjectV2SingleSelectField { options { id name } }
-  ... on ProjectV2IterationField { configuration { duration iterations { id title startDate duration } } }
+  ... on ProjectV2IterationField { configuration { duration iterations { id title startDate duration }
+                                                    completedIterations { id title startDate duration } } }
 }}}}}"""
 
 
@@ -593,14 +620,17 @@ def plan_name(cfg: dict) -> str:
     return gh("api", f"orgs/{cfg['owner']}", "--jq", ".plan.name", check=False) or "unknown"
 
 
-def ruleset_body(cfg: dict, repo: dict | None = None) -> dict:
+def ruleset_body(cfg: dict, repo: dict | None = None, branches: str = "production") -> dict:
+    """branches = production (default branch, main, master) or develop."""
     prot = cfg.get("protection", {})
     docs = bool(repo) and docs_only(repo)
+    auto = cfg.get("delivery", {}).get("auto_merge", cfg.get("delivery", {}).get("auto_merge_on_approval", True))
+    reviews = 0 if branches == "develop" and auto else int(prot.get("required_reviews", 1))
     rules = [
         {"type": "deletion"},
         {"type": "non_fast_forward"},
         {"type": "pull_request", "parameters": {
-            "required_approving_review_count": int(prot.get("required_reviews", 1)),
+            "required_approving_review_count": reviews,
             "dismiss_stale_reviews_on_push": True, "require_code_owner_review": False,
             "require_last_push_approval": False, "required_review_thread_resolution": False}},
     ]
@@ -608,9 +638,11 @@ def ruleset_body(cfg: dict, repo: dict | None = None) -> dict:
         rules.append({"type": "required_status_checks", "parameters": {
             "strict_required_status_checks_policy": False,
             "required_status_checks": [{"context": c} for c in prot.get("required_checks", ["check-source-branch", "test"])]}})
-    body = {"name": "scrum-autopilot-protected-branches", "target": "branch", "enforcement": "active",
-            "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH", "refs/heads/main", "refs/heads/master",
-                                                    "refs/heads/develop"], "exclude": []}},
+    include = (["refs/heads/develop"] if branches == "develop"
+               else ["~DEFAULT_BRANCH", "refs/heads/main", "refs/heads/master"])
+    name = "scrum-autopilot-develop" if branches == "develop" else "scrum-autopilot-protected-branches"
+    body = {"name": name, "target": "branch", "enforcement": "active",
+            "conditions": {"ref_name": {"include": include, "exclude": []}},
             "rules": rules, "bypass_actors": []}
     if prot.get("reviewer_mode", "admin-bypass") == "admin-bypass":
         # Repository admins may merge a PR without the approval (bypass_mode pull_request: never direct pushes).
@@ -633,14 +665,19 @@ def cmd_protect(a) -> None:
             entry["result"] = "would apply ruleset"
         else:
             existing = gh_json("api", f"repos/{name}/rulesets") or []
-            body = json.dumps(ruleset_body(cfg, repo))
-            match = [r for r in existing if r["name"] == "scrum-autopilot-protected-branches"]
-            if match:
-                run(["gh", "api", "-X", "PUT", f"repos/{name}/rulesets/{match[0]['id']}", "--input", "-"], input=body)
-                entry["result"] = "ruleset updated"
-            else:
-                run(["gh", "api", "-X", "POST", f"repos/{name}/rulesets", "--input", "-"], input=body)
-                entry["result"] = "ruleset created"
+            results = []
+            # develop gets its own ruleset: CI required, and no approval when the runner auto-merges.
+            for branches in (["production"] if docs_only(repo) else ["production", "develop"]):
+                rs = ruleset_body(cfg, repo, branches)
+                match = [r for r in existing if r["name"] == rs["name"]]
+                if match:
+                    run(["gh", "api", "-X", "PUT", f"repos/{name}/rulesets/{match[0]['id']}", "--input", "-"],
+                        input=json.dumps(rs))
+                    results.append(f"{rs['name']} updated")
+                else:
+                    run(["gh", "api", "-X", "POST", f"repos/{name}/rulesets", "--input", "-"], input=json.dumps(rs))
+                    results.append(f"{rs['name']} created")
+            entry["result"] = ", ".join(results)
         out["repos"].append(entry)
     emit(out)
 
@@ -663,18 +700,32 @@ def board_items(cfg: dict) -> list[dict]:
     return items
 
 
-def current_iteration(cfg: dict) -> dict | None:
-    f = cfg["project"]["fields"].get("Sprint")
-    if not f:
-        return None
+def all_iterations(cfg: dict) -> list[dict]:
     fields, _ = project_fields(cfg["project"]["id"])
     conf = fields.get("Sprint", {}).get("configuration") or {}
+    its = (conf.get("completedIterations") or []) + (conf.get("iterations") or [])
+    return sorted(its, key=lambda i: i["startDate"])
+
+
+def current_iteration(cfg: dict) -> dict | None:
+    """The sprint started by the last `sprint-next`; before any, the one that contains today."""
+    if not cfg["project"]["fields"].get("Sprint"):
+        return None
+    its = all_iterations(cfg)
+    title = cfg.get("sprint", {}).get("current_title")
+    if title:
+        return next((i for i in its if i["title"] == title), None)
     t = today()
-    for it in conf.get("iterations", []):
+    for it in its:
         start = dt.date.fromisoformat(it["startDate"])
         if start <= t < start + dt.timedelta(days=it["duration"]):
             return it
     return None
+
+
+def iteration_end(it: dict) -> dt.date:
+    """Last day of an iteration (inclusive)."""
+    return dt.date.fromisoformat(it["startDate"]) + dt.timedelta(days=it["duration"] - 1)
 
 
 def cmd_items(a) -> None:
@@ -716,9 +767,7 @@ def set_fields(cfg: dict, url: str, status=None, priority=None, size=None, epic=
         if sprint == "current":
             it = current_iteration(cfg)
         else:
-            fields, _ = project_fields(p["id"])
-            it = next((i for i in fields.get("Sprint", {}).get("configuration", {}).get("iterations", [])
-                       if i["title"] == sprint), None)
+            it = next((i for i in all_iterations(cfg) if i["title"] == sprint), None)
         if not it:
             raise Fail(f"No Sprint iteration {sprint!r} (is the Sprint field set up and is today inside a sprint?)")
         gh("project", "item-edit", "--id", item_id, "--project-id", p["id"], "--field-id",
@@ -770,69 +819,401 @@ def cmd_triage(a) -> None:
     emit(out)
 
 
-# --------------------------------------------------------------------------- sync (review -> done)
+# --------------------------------------------------------------------------- sync, release, sprints
+
+PR_FIELDS = ("number,url,state,title,body,reviewDecision,isDraft,baseRefName,headRefName,mergeable,"
+             "mergeCommit,statusCheckRollup")
+REWORK_LABELS = ("human-changes", "ci-failed", "merge-conflict")
+
+
+def repo_by_full(cfg: dict, name: str) -> dict | None:
+    return next((r for r in cfg["repos"] if full(cfg, r["name"]) == name), None)
+
+
+def ticket_refs(cfg: dict, text: str, repo_full: str) -> set[str]:
+    """Tracker issue URLs a PR body or commit message points at (owner/repo#n, URL, or #n in the tracker)."""
+    trk = tracker(cfg)
+    refs = {f"https://github.com/{trk}/issues/{n}" for n in re.findall(rf"{re.escape(trk)}#(\d+)\b", text, re.I)}
+    refs |= set(re.findall(rf"https://github\.com/{re.escape(trk)}/issues/\d+", text))
+    if repo_full == trk:
+        refs |= {f"https://github.com/{trk}/issues/{n}" for n in re.findall(r"(?<![\w/])#(\d+)\b", text)}
+    return refs
+
+
+_PR_CACHE: dict[str, list[dict]] = {}
+
+
+def repo_prs(name: str) -> list[dict]:
+    if name not in _PR_CACHE:
+        _PR_CACHE[name] = gh_json("pr", "list", "-R", name, "--state", "all", "--limit", "200", "--json", PR_FIELDS) or []
+    return _PR_CACHE[name]
+
 
 def linked_prs(cfg: dict, issue_url: str) -> list[dict]:
-    m = re.search(r"github.com/([^/]+/[^/]+)/issues/(\d+)", issue_url)
-    repo_full, num = m.group(1), m.group(2)
-    pat = re.compile(rf"({re.escape(repo_full)}#{num}\b|{re.escape(issue_url)}\b)", re.I)
-    local = re.compile(rf"(?<![\w/])#{num}\b")
     prs = []
     for repo in cfg["repos"]:
         name = full(cfg, repo["name"])
-        for pr in gh_json("pr", "list", "-R", name, "--state", "all", "--limit", "100", "--json",
-                          "number,url,state,body,reviewDecision,isDraft,baseRefName,statusCheckRollup") or []:
-            body = pr.get("body") or ""
-            if pat.search(body) or (name == repo_full and local.search(body)):
+        for pr in repo_prs(name):
+            if issue_url in ticket_refs(cfg, f"{pr.get('title') or ''}\n{pr.get('body') or ''}", name):
                 prs.append({**pr, "repo": name})
     return prs
 
 
-def checks_green(pr: dict) -> bool:
-    for c in pr.get("statusCheckRollup") or []:
-        state = (c.get("conclusion") or c.get("state") or "").upper()
-        if state not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
-            return False
-    return True
+def checks_state(pr: dict, needs_checks: bool) -> str:
+    """green | pending | failed. A code repo PR with no checks yet counts as pending, not green."""
+    rollup = pr.get("statusCheckRollup") or []
+    if not rollup:
+        return "pending" if needs_checks else "green"
+    states = [(c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in rollup]
+    if any(s in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for s in states):
+        return "failed"
+    if all(s in ("SUCCESS", "NEUTRAL", "SKIPPED") for s in states):
+        return "green"
+    return "pending"
+
+
+def cd_state(repo_full: str, sha: str) -> tuple[str, str]:
+    """State of the CD workflow run for a commit on main: success | pending | failed | none."""
+    out = gh("run", "list", "-R", repo_full, "--workflow", "cd.yml", "--commit", sha, "--limit", "5",
+             "--json", "status,conclusion,url", check=False) if sha else ""
+    try:
+        runs = json.loads(out) if out else None
+    except ValueError:  # no cd.yml in this repo
+        runs = None
+    if not runs:
+        return "none", ""
+    r = runs[0]
+    if r["status"] != "completed":
+        return "pending", r["url"]
+    return ("success" if r["conclusion"] in ("success", "skipped") else "failed"), r["url"]
+
+
+def comment_once(url: str, marker: str, text: str, dry: bool) -> None:
+    """Comment on an issue/PR unless a comment with this marker already exists."""
+    kind = "pr" if "/pull/" in url else "issue"
+    bodies = gh_json(kind, "view", url, "--json", "comments", "--jq", "[.comments[].body]") or []
+    tag = f"<!-- scrum-autopilot:{marker} -->"
+    if not dry and not any(tag in b for b in bodies):
+        gh(kind, "comment", url, "--body", f"{text}\n\n{tag}", check=False)
+
+
+def to_done(cfg: dict, url: str, note: str, dry: bool) -> None:
+    if dry:
+        return
+    gh("issue", "close", url, "--reason", "completed", "--comment", note, check=False)
+    set_fields(cfg, url, status="Done")
+    gh("issue", "edit", url, "--remove-label", ",".join(REWORK_LABELS + ("cd-failed",)), check=False)
+
+
+def sync_ticket(cfg: dict, it: dict, dry: bool) -> dict | None:
+    auto_merge = cfg.get("delivery", {}).get("auto_merge", cfg.get("delivery", {}).get("auto_merge_on_approval", True))
+    method = cfg.get("delivery", {}).get("merge_method", "squash")
+    prs = [p for p in linked_prs(cfg, it["url"]) if p["state"] != "CLOSED"]
+    if not prs:
+        return None
+    r = {"issue": it["url"], "title": it["title"], "status": it["status"], "prs": [p["url"] for p in prs]}
+    open_prs = [p for p in prs if p["state"] == "OPEN"]
+
+    def rework(label: str, why: str) -> dict:
+        if not dry:
+            set_fields(cfg, it["url"], status="In Progress")
+            gh("issue", "edit", it["url"], "--add-label", label, check=False)
+        comment_once(it["url"], f"{label}-{','.join(str(p['number']) for p in open_prs)}", why, dry)
+        r["action"] = f"{label} -> In Progress"
+        return r
+
+    if it["status"] == "In QC":
+        if any(p["reviewDecision"] == "CHANGES_REQUESTED" for p in open_prs):
+            return rework("human-changes", "A reviewer requested changes on the PR; Claude picks this up first.")
+        for p in open_prs:
+            repo = repo_by_full(cfg, p["repo"]) or {}
+            if p["isDraft"]:
+                r["action"] = "waiting: PR still a draft (QC running)"
+                return r
+            st = checks_state(p, needs_checks=not docs_only(repo))
+            if st == "failed":
+                return rework("ci-failed", f"CI failed on {p['url']}; Claude fixes it first.")
+            if p.get("mergeable") == "CONFLICTING":
+                return rework("merge-conflict", f"{p['url']} conflicts with `{p['baseRefName']}`; Claude rebases it.")
+            if st == "pending":
+                r["action"] = "waiting: CI running"
+                return r
+        # Auto-merge only into develop. PRs into main (hotfix) and into docs-only repos wait for the PO.
+        mergeable = [p for p in open_prs if p["baseRefName"] == "develop"]
+        if auto_merge:
+            for p in mergeable:
+                if not dry:
+                    gh("pr", "merge", p["url"], f"--{method}", "--delete-branch")
+                p["state"] = "MERGED"
+            if mergeable:
+                r["merged"] = [p["url"] for p in mergeable]
+        if any(p["state"] == "OPEN" for p in prs):
+            waiting = [p["url"] for p in prs if p["state"] == "OPEN"]
+            r["action"] = "waiting: PO merge of " + ", ".join(waiting)
+            return r
+    elif it["status"] != "Ready for Human Review" or open_prs:
+        return None
+
+    # Every linked PR is merged.
+    hotfix = [p for p in prs if p["baseRefName"] in ("main", "master") and
+              not docs_only(repo_by_full(cfg, p["repo"]) or {})]
+    if hotfix:
+        states = [cd_state(p["repo"], (p.get("mergeCommit") or {}).get("oid", "")) for p in hotfix]
+        if any(s == "pending" for s, _ in states):
+            r["action"] = "waiting: CD running on main"
+        elif any(s == "failed" for s, _ in states):
+            if not dry:
+                gh("issue", "edit", it["url"], "--add-label", "cd-failed", check=False)
+            comment_once(it["url"], "cd-failed-hotfix", "Production CD failed: " +
+                         ", ".join(u for s, u in states if s == "failed"), dry)
+            r["action"] = "CD failed on main (+cd-failed)"
+        else:
+            to_done(cfg, it["url"], "Hotfix released; CD passed: " + ", ".join(u or "no CD workflow" for _, u in states), dry)
+            r["action"] = "hotfix released -> Done"
+        return r
+    if all(docs_only(repo_by_full(cfg, p["repo"]) or {}) for p in prs):
+        # Docs/design merged into the docs repo's main: nothing to deploy.
+        to_done(cfg, it["url"], "Merged: " + ", ".join(p["url"] for p in prs), dry)
+        r["action"] = "docs merged -> Done"
+        return r
+    if it["status"] == "In QC":
+        if not dry:
+            set_fields(cfg, it["url"], status="Ready for Human Review")
+            gh("issue", "edit", it["url"], "--remove-label", ",".join(REWORK_LABELS), check=False)
+        comment_once(it["url"], "on-staging", "Merged into `develop`: " + ", ".join(p["url"] for p in prs) +
+                     ". CD deploys it to staging. Please test it there, then move this card to **Approved** "
+                     "(or **Refined** with a comment if something is wrong).", dry)
+        r["action"] = "merged into develop -> Ready for Human Review"
+        return r
+    return None
+
+
+def sync_releases(cfg: dict, cpath: pathlib.Path, dry: bool) -> list[dict]:
+    out = []
+    for sprint, rel in (cfg.get("releases") or {}).items():
+        if rel.get("state") in ("done", "closed"):
+            continue
+        prs = [gh_json("pr", "view", p["url"], "--json", "state,mergeCommit,url") for p in rel["prs"]]
+        r = {"release": sprint, "prs": [p["url"] for p in prs]}
+        if any(p["state"] == "CLOSED" for p in prs):
+            rel["state"] = "closed"
+            r["action"] = "release PR closed without merge; tickets stay Approved"
+        elif any(p["state"] == "OPEN" for p in prs):
+            r["action"] = "waiting: PO merge of the release PR(s)"
+        else:
+            states = [cd_state(rp["repo"], (p.get("mergeCommit") or {}).get("oid", "")) for rp, p in zip(rel["prs"], prs)]
+            if any(s == "pending" for s, _ in states):
+                r["action"] = "waiting: production CD running"
+            elif any(s == "failed" for s, _ in states):
+                rel["state"] = "cd-failed"
+                for u in rel["ship"]:
+                    if not dry:
+                        gh("issue", "edit", u, "--add-label", "cd-failed", check=False)
+                    comment_once(u, f"cd-failed-{sprint}", f"Production CD for the {sprint} release failed: " +
+                                 ", ".join(x for s, x in states if s == "failed"), dry)
+                r["action"] = "production CD failed (+cd-failed); re-run CD, the next sync re-checks"
+            else:
+                for u in rel["ship"]:
+                    to_done(cfg, u, f"Released to production in {sprint}; CD passed: " +
+                            ", ".join(x or "no CD workflow" for _, x in states), dry)
+                rel["state"] = "done"
+                r["action"] = f"released; {len(rel['ship'])} tickets -> Done"
+        out.append(r)
+    if not dry:
+        save_config(cfg, cpath)
+    return out
 
 
 def cmd_sync(a) -> None:
-    cfg, _ = load_config()
-    auto_merge = cfg.get("delivery", {}).get("auto_merge_on_approval", True)
-    method = cfg.get("delivery", {}).get("merge_method", "squash")
+    cfg, cpath = load_config()
     report = []
     for it in board_items(cfg):
-        if it["status"] not in ("Ready for Human Review", "In QC") or it["type"] != "Issue":
+        if it["type"] == "Issue" and it["status"] in ("In QC", "Ready for Human Review"):
+            r = sync_ticket(cfg, it, a.dry_run)
+            if r:
+                report.append(r)
+    emit({"tickets": report, "releases": sync_releases(cfg, cpath, a.dry_run)})
+
+
+def cmd_release(a) -> None:
+    """End-of-sprint release: a develop -> main PR per code repo with only Approved tickets."""
+    cfg, cpath = load_config()
+    ws = workspace(cpath)
+    cur = current_iteration(cfg)
+    if not cur:
+        raise Fail("No current sprint; run sprint-start first")
+    sprint, end = cur["title"], iteration_end(cur)
+    releases = cfg.setdefault("releases", {})
+    if sprint in releases and not a.force:
+        emit({"sprint": sprint, "action": "already released or in progress", "release": releases[sprint]})
+        return
+    if today() < end and not a.force:
+        emit({"sprint": sprint, "action": f"not due: the release runs on the sprint's last day ({end})"})
+        return
+    status = {i["url"]: i["status"] for i in board_items(cfg)}
+    approved = lambda u: status.get(u) == "Approved"
+    out = {"sprint": sprint, "repos": [], "ship": set(), "hold": set()}
+    plans = []
+    for repo in cfg["repos"]:
+        if docs_only(repo):
             continue
-        prs = [p for p in linked_prs(cfg, it["url"]) if p["state"] != "CLOSED"]
-        if not prs:
+        name, path = full(cfg, repo["name"]), ws / repo.get("path", repo["name"])
+        run(["git", "fetch", "origin", "--prune"], cwd=str(path))
+        if not ok(["git", "rev-parse", "--verify", "origin/develop"], cwd=str(path)):
+            out["repos"].append({"repo": name, "action": "no develop branch"})
             continue
-        r = {"issue": it["url"], "title": it["title"], "prs": [p["url"] for p in prs]}
-        open_prs = [p for p in prs if p["state"] == "OPEN"]
-        if any(p["reviewDecision"] == "CHANGES_REQUESTED" for p in open_prs):
-            if not a.dry_run:
-                set_fields(cfg, it["url"], status="In Progress")
-                gh("issue", "edit", it["url"], "--add-label", "human-changes", check=False)
-            r["action"] = "changes requested -> In Progress (+human-changes)"
-        else:
-            if auto_merge and open_prs and all(p["reviewDecision"] == "APPROVED" and not p["isDraft"] and checks_green(p)
-                                               for p in open_prs):
-                for p in open_prs:
-                    if not a.dry_run:
-                        gh("pr", "merge", p["url"], f"--{method}", "--delete-branch")
-                    p["state"] = "MERGED"
-                r["merged"] = [p["url"] for p in open_prs]
-            if all(p["state"] == "MERGED" for p in prs):
-                if not a.dry_run:
-                    gh("issue", "close", it["url"], "--reason", "completed",
-                       "--comment", "All linked PRs are merged: " + ", ".join(p["url"] for p in prs), check=False)
-                    set_fields(cfg, it["url"], status="Done")
-                    gh("issue", "edit", it["url"], "--remove-label", "human-changes", check=False)
-                r["action"] = "merged -> Done"
+        base = default_branch(name)
+        keep, hold, reapply = [], [], []
+        log = run(["git", "log", "--reverse", "--first-parent", "--format=%H%x09%P%x09%s",
+                   f"origin/{base}..origin/develop"], cwd=str(path))
+        for line in filter(None, log.splitlines()):
+            sha, parents, subject = line.split("\t", 2)
+            m = re.search(r"\(#(\d+)\)\s*$", subject)
+            tickets = set()
+            if len(parents.split()) == 1 and m:
+                pr = next((p for p in repo_prs(name) if p["number"] == int(m.group(1))), None)
+                if pr:
+                    tickets = ticket_refs(cfg, f"{pr.get('title') or ''}\n{pr.get('body') or ''}", name)
+            if tickets and not all(approved(t) for t in tickets):
+                hold.append((sha, subject, sorted(tickets)))
+                out["hold"] |= {t for t in tickets if not approved(t)}
             else:
-                r["action"] = "waiting for review" + ("" if auto_merge else " (auto-merge off)")
-        report.append(r)
-    emit(report)
+                keep.append((sha, subject, sorted(tickets)))
+                out["ship"] |= {t for t in tickets if approved(t)}
+        # Commits reverted in an earlier release whose ticket is Approved now: re-apply them.
+        reverts = run(["git", "log", f"origin/{base}", "--format=%H%x1f%B%x1e", "--grep=This reverts commit"],
+                      cwd=str(path))
+        reverted_again = set(re.findall(r"This reverts commit ([0-9a-f]{40})", reverts))
+        for chunk in filter(None, (c.strip() for c in reverts.split("\x1e"))):
+            rsha, body = chunk.split("\x1f", 1)
+            orig = re.search(r"This reverts commit ([0-9a-f]{40})", body)
+            if not orig or rsha in reverted_again:
+                continue
+            subj = run(["git", "log", "-1", "--format=%s", orig.group(1)], cwd=str(path), check=False)
+            m = re.search(r"\(#(\d+)\)\s*$", subj)
+            pr = next((p for p in repo_prs(name) if m and p["number"] == int(m.group(1))), None)
+            tickets = ticket_refs(cfg, f"{pr.get('title') or ''}\n{pr.get('body') or ''}", name) if pr else set()
+            if tickets and all(approved(t) for t in tickets):
+                reapply.append((rsha, subj, sorted(tickets)))
+                out["ship"] |= tickets
+        shipping = [k for k in keep if k[2]] + reapply
+        plans.append((repo, name, path, base, keep, hold, reapply))
+        out["repos"].append({"repo": name, "ship": [f"{s[:7]} {t}" for s, t, _ in shipping],
+                             "no_ticket": [f"{s[:7]} {t}" for s, t, k in keep if not k],
+                             "revert": [f"{s[:7]} {t}" for s, t, _ in hold],
+                             "reapply": [f"{s[:7]} {t}" for s, t, _ in reapply]})
+    out["ship"], out["hold"] = sorted(out["ship"]), sorted(out["hold"])
+    if not out["ship"]:
+        out["action"] = "nothing Approved to release"
+        emit(out)
+        return
+    if a.dry_run:
+        out["action"] = "dry run"
+        emit(out)
+        return
+    rel_prs = []
+    num = re.sub(r"\D", "", sprint) or sprint
+    for repo, name, path, base, keep, hold, reapply in plans:
+        if not any(k[2] for k in keep) and not reapply:
+            continue  # nothing approved in this repo
+        head = "develop"
+        if hold or reapply:
+            head = f"release/sprint-{num}"
+            with tempfile.TemporaryDirectory() as tmp:
+                wt = pathlib.Path(tmp) / "wt"
+                run(["git", "worktree", "add", "-B", head, str(wt), "origin/develop"], cwd=str(path))
+                try:
+                    # Bring main's own commits (earlier releases' reverts, hotfixes) into the release branch, so
+                    # re-applying a revert works and the PR into main merges cleanly. develop itself never gets them.
+                    if run(["git", "rev-list", "--count", f"origin/develop..origin/{base}"], cwd=str(wt)) != "0":
+                        if not ok(["git", "merge", "--no-edit", f"origin/{base}"], cwd=str(wt)):
+                            run(["git", "merge", "--abort"], cwd=str(wt), check=False)
+                            raise Fail(f"{name}: merging {base} into {head} conflicts; resolve by hand")
+                    for sha, subj, _ in reversed(hold):
+                        if not ok(["git", "revert", "--no-edit", sha], cwd=str(wt)):
+                            run(["git", "revert", "--abort"], cwd=str(wt), check=False)
+                            raise Fail(f"{name}: reverting {sha[:7]} ({subj}) conflicts; resolve by hand or approve it")
+                    for rsha, subj, _ in reapply:
+                        if not ok(["git", "revert", "--no-edit", rsha], cwd=str(wt)):
+                            run(["git", "revert", "--abort"], cwd=str(wt), check=False)
+                            raise Fail(f"{name}: re-applying {subj} conflicts; resolve by hand")
+                    run(["git", "push", "--no-verify", "origin", f"HEAD:refs/heads/{head}"], cwd=str(wt))
+                finally:
+                    run(["git", "worktree", "remove", "--force", str(wt)], cwd=str(path), check=False)
+        lines = lambda xs: "\n".join(f"- {t} ({', '.join(k) or 'no ticket'})" for _, t, k in xs) or "- none"
+        body = (f"Release of **{sprint}** to production.\n\n"
+                f"**Shipping (Approved):**\n{lines([k for k in keep if k[2]] + reapply)}\n\n"
+                f"**Not shipped, reverted on this branch (not Approved yet, stays on develop):**\n{lines(hold)}\n\n"
+                f"**Other commits:**\n{lines([k for k in keep if not k[2]])}\n\n"
+                "Merge with **Create a merge commit**. After the merge, the runner watches CD on `main` and moves "
+                "the shipped tickets to Done when it passes.\n\nRollback: revert this merge commit on `main`.")
+        url = gh("pr", "create", "-R", name, "--base", base, "--head", head, "--title", f"release: {sprint}",
+                 "--body", body)
+        rel_prs.append({"repo": name, "url": url})
+    for u in out["hold"]:
+        comment_once(u, f"held-{sprint}", f"Not in the {sprint} release: not Approved yet. It stays on `develop` and "
+                     "ships in a later release once Approved.", False)
+    releases[sprint] = {"prs": rel_prs, "ship": out["ship"], "hold": out["hold"], "state": "open",
+                        "created": today().isoformat()}
+    save_config(cfg, cpath)
+    out["release_prs"] = rel_prs
+    out["action"] = "release PRs opened; the PO merges them"
+    emit(out)
+
+
+def cmd_sprint_next(a) -> None:
+    """Start the next sprint: Sprint N+1 starts today; later sprints follow it."""
+    cfg, cpath = load_config()
+    p = cfg["project"]
+    if not p["fields"].get("Sprint"):
+        raise Fail("The board has no Sprint field; run `board` first")
+    sp = cfg.setdefault("sprint", {})
+    weeks = int(sp.get("length_weeks", 2))
+    length, t = weeks * 7, today()
+    last = int(sp.get("current") or 0)
+    if last and sp.get("current_start") == t.isoformat() and not a.force:
+        raise Fail(f"Sprint {last} already started today; use --force to start another")
+    n = last + 1
+    its = all_iterations(cfg)
+    num = lambda i: int(m.group(1)) if (m := re.fullmatch(r"Sprint (\d+)", i["title"])) else None
+    new = []
+    for i in its:
+        k, start = num(i), dt.date.fromisoformat(i["startDate"])
+        it = {"id": i["id"], "title": i["title"], "startDate": i["startDate"], "duration": i["duration"]}
+        if k is not None and k >= n:
+            it["startDate"], it["duration"] = (t + dt.timedelta(days=length * (k - n))).isoformat(), length
+        elif start + dt.timedelta(days=i["duration"]) > t:  # an earlier sprint still running: end it yesterday
+            it["duration"] = max(1, (t - start).days)
+        new.append(it)
+    have = {num(i) for i in new}
+    for k in range(n, n + 3):
+        if k not in have:
+            new.append({"title": f"Sprint {k}", "startDate": (t + dt.timedelta(days=length * (k - n))).isoformat(),
+                        "duration": length})
+    new.sort(key=lambda i: i["startDate"])
+    end = t + dt.timedelta(days=length - 1)
+    res = {"sprint": f"Sprint {n}", "start": t.isoformat(), "end": end.isoformat(), "previous": f"Sprint {last}" if last else None}
+    if a.dry_run:
+        res["iterations"] = new
+        emit(res)
+        return
+    graphql("""mutation($f:ID!,$c:ProjectV2IterationFieldConfigurationInput!){
+      updateProjectV2Field(input:{fieldId:$f, iterationConfiguration:$c}){ clientMutationId }}""",
+            f=p["fields"]["Sprint"]["id"], c={"startDate": new[0]["startDate"], "duration": length, "iterations": new})
+    sp.update({"current": n, "current_title": f"Sprint {n}", "current_start": t.isoformat(), "current_end": end.isoformat()})
+    save_config(cfg, cpath)
+    emit(res)
+
+
+def cmd_status_update(a) -> None:
+    cfg, _ = load_config()
+    cur = current_iteration(cfg)
+    v = {"p": cfg["project"]["id"], "b": a.body, "s": a.status}
+    q = """mutation($p:ID!,$b:String!,$s:ProjectV2StatusUpdateStatus!,$d:Date,$e:Date){
+      createProjectV2StatusUpdate(input:{projectId:$p, body:$b, status:$s, startDate:$d, targetDate:$e}){
+        statusUpdate{ id } } }"""
+    graphql(q, **v, d=cur["startDate"] if cur else None, e=iteration_end(cur).isoformat() if cur else None)
+    emit({"posted": True, "sprint": cur["title"] if cur else None})
 
 
 # --------------------------------------------------------------------------- scheduler
@@ -921,6 +1302,10 @@ def main() -> None:
     p.set_defaults(fn=cmd_set)
     p = sub.add_parser("triage"); p.add_argument("--urgent-only", action="store_true"); p.set_defaults(fn=cmd_triage)
     p = sub.add_parser("sync"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_sync)
+    p = sub.add_parser("release"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_release)
+    p = sub.add_parser("sprint-next"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_sprint_next)
+    p = sub.add_parser("status-update"); p.add_argument("--body", required=True)
+    p.add_argument("--status", default="ON_TRACK", choices=["ON_TRACK", "AT_RISK", "OFF_TRACK", "COMPLETE", "INACTIVE"]); p.set_defaults(fn=cmd_status_update)
     p = sub.add_parser("scheduler"); p.add_argument("action", choices=["install", "uninstall", "status"]); p.set_defaults(fn=cmd_scheduler)
     a = ap.parse_args()
     try:

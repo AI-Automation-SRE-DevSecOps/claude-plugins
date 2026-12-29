@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0
+The PO runs only `init-project` and `sprint-start`; the rest of the sprint is automatic.
+- **Auto-merge into develop:** ticket PRs open as drafts, QC runs, Claude marks them ready, and `sync` merges them into `develop` once CI is green. The card moves to *Ready for Human Review* for the PO to test on staging. CI failures, conflicts and change requests send it back to *In Progress* (`ci-failed`, `merge-conflict`, `human-changes`).
+- **New statuses:** *Approved* (the PO accepted it on staging) and *Refined* (the PO sent it back after testing).
+- **`release`:** on the sprint's last day, opens a release PR per code repo with only the *Approved* tickets. Unapproved ones are reverted on `release/sprint-N` and re-applied in a later release once Approved. The PO merges it; `sync` moves the tickets to *Done* when CD on `main` passes.
+- **Hotfixes:** a released ticket sent back to *Refined* with a High/Urgent label is fixed in the current sprint: a `hotfix/` PR into `main` plus a cherry-pick backport into `develop`. It's *Done* after CD passes.
+- **`sprint-next`:** `sprint-start` takes no argument. It starts the next sprint number today and shifts later sprints, keeping every card's sprint.
+- **`status-update`:** posts the sprint goal on the board.
+- **`sprint-start` planning:** includes *Refined* tickets, follows dependency order, releases and retros the previous sprint. `sprint-review` is optional.
+- **PRs say `Refs`, not `Closes`:** tickets close when they reach production.
+- **Release branches:** CI and the pre-push hook allow `release/*` into `main`.
+- **`protect`:** `develop` gets its own ruleset that needs CI but no approval while auto-merge is on.
+- **`repos`:** no longer proposes merging `main` into `develop` once `main` carries release reverts.
+
 ## 0.1.5
 - `repos` turns GitHub's "automatically delete head branches" **off** for repos with `develop` (it was turned on). With it on, merging a `develop -> main` release PR deleted `develop`. Docs-only repos keep it on.
 

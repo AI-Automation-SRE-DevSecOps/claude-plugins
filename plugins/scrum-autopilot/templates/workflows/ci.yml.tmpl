@@ -31,8 +31,8 @@ jobs:
             esac
           elif [[ "$TARGET" == "main" || "$TARGET" == "master" ]]; then
             case "$SOURCE" in
-              develop|hotfix/*) echo "allowed";;
-              *) echo "::error::Only develop (release) or hotfix/* may merge into $TARGET."; exit 1;;
+              develop|release/*|hotfix/*) echo "allowed";;
+              *) echo "::error::Only develop or release/* (release) or hotfix/* may merge into $TARGET."; exit 1;;
             esac
           fi
 

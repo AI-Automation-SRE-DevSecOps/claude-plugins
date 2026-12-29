@@ -29,8 +29,9 @@ Ask:
 - **Epics** (optional now; they can come from the spec later).
 - **sdlc-team** (multi-agent delivery, recommended): use it? If yes and `preflight.optional.sdlc_team_installed` is false, run the two `sdlc_team_install` commands; `engine = sdlc`. If no, `engine = builtin`.
 - **Long-term memory** (agent-memory, recommended): use it? If yes and not installed, run the `agent_memory_install` commands from the workspace folder (needs Node 20+). Its CLAUDE.md block tells sessions how to use it; the commands here stay memory-agnostic.
-- **Review model**: Claude works through the user's own GitHub account, so its PRs are authored by the user, and GitHub doesn't let anyone approve their own PR. Offer: `admin-bypass` (rulesets let repo admins merge reviewed PRs without a formal approval - simplest for a solo PO) or `bot-account` (Claude uses a second GitHub account; the PO approves normally - needs that account logged in to `gh`). Also `required_reviews` (default 1).
-- **Merge on approval** (`auto_merge_on_approval`, default yes) and **design gate** for UI tickets (default yes).
+- **Auto-merge into develop** (`delivery.auto_merge`, default yes). Ticket PRs merge into `develop` once CI is green and Claude's QC passes. The PO tests on staging and moves the card to *Approved*, instead of reviewing code. At sprint end the runner opens the release PR with only *Approved* tickets, and the PO merges it. If no, the PO merges every ticket PR.
+- **Rulesets**: because Claude merges with the PO's account, use `reviewer_mode: admin-bypass` and `required_reviews: 0` for `develop` when auto-merge is on. Keep the approval requirement for `main`.
+- **Design gate** for UI tickets (default yes).
 - **Daily runner**: on/off, every N hours (default 2), active window (default 08-22), weekdays only, permission mode (`auto` recommended; `acceptEdits` if auto isn't available).
 
 Write `.scrum-autopilot/config.json` with the keys described in the skill (`repos[].path` defaults to the repo name). Add `.scrum-autopilot/logs/` and `.scrum-autopilot/run.lock` to the workspace `.gitignore` if the workspace is itself a git repo.
@@ -59,7 +60,8 @@ Skip this step if the board already holds backlog items (`AP items`), unless the
 ## 8. Done
 If the workspace already has its own `.claude/commands/` files that do the same job (for example a local `daily-ticket.md` or `sprint-start.md`), list them and offer to delete them, so only the `/scrum-autopilot:` versions remain.
 
-Print what was set up (repos, board URL, protection result, services, runner) and the remaining manual steps. Then explain the routine:
-- `/scrum-autopilot:sprint-start` at the start of each sprint.
-- The daily runner, or `/scrum-autopilot:daily-ticket` by hand.
-- `/scrum-autopilot:sprint-review` at the end of the sprint.
+Print what was set up (repos, board URL, protection result, services, runner) and the remaining manual steps (board views: show the Sprint field on cards and filter `sprint:@current`). Then explain the routine. The PO runs only `/scrum-autopilot:sprint-start` at the start of each sprint; the runner does the rest:
+- It builds tickets and merges them into `develop` (staging).
+- The PO tests each ticket on staging and drags it to *Approved* or *Refined*.
+- On the sprint's last day, it opens the release PR with the Approved tickets, and the PO merges it.
+- When CD passes, tickets go to *Done*. A problem found in production goes to *Refined*: next sprint, or a hotfix now if labelled High/Urgent.

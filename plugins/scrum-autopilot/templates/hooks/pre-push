@@ -4,7 +4,7 @@
 # Bypass (emergencies only): git push --no-verify
 
 PROTECTED="main master develop"
-ALLOWED='^(feature|bugfix|fix|chore|refactor|docs|test|perf|hotfix)/'
+ALLOWED='^(feature|bugfix|fix|chore|refactor|docs|test|perf|hotfix|release)/'
 
 while read -r local_ref local_sha remote_ref remote_sha; do
   branch="${remote_ref#refs/heads/}"
@@ -16,7 +16,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     fi
   done
   if [[ "$remote_ref" == refs/heads/* ]] && ! [[ "$branch" =~ $ALLOWED ]]; then
-    echo "x Branch '$branch' doesn't match the branch policy (feature/ bugfix/ fix/ chore/ refactor/ docs/ test/ perf/ hotfix/)."
+    echo "x Branch '$branch' doesn't match the branch policy (feature/ bugfix/ fix/ chore/ refactor/ docs/ test/ perf/ hotfix/ release/)."
     exit 1
   fi
 done
