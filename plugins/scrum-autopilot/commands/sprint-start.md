@@ -7,7 +7,7 @@ Start the next sprint. Load the `scrum-autopilot` skill first; AP = `python3 ${C
 
 ## 1. Close out the previous sprint
 1. `AP sync`, and report what moved.
-2. Read `sprint.current_title` from the config (`AP config-path`). If there is a previous sprint and `releases` in the config has no entry for it, run `AP release --force`. This opens the release PRs for its **Approved** tickets now instead of on its last day. Run the independent review on them (see `daily-ticket` step 2.7). `AP sync` merges them when approved and green; with `delivery.auto_merge_main` off, the PO merges them.
+2. Read `sprint.current_title` from the config (`AP config-path`). If there is a previous sprint and `releases` in the config has no entry for it, or its entry has `state: partial`, run `AP release --force`. This opens the release PRs for its **Approved** tickets now instead of on its last day. Run the independent review on them (see `daily-ticket` step 2.7). `AP sync` merges them when approved and green; with `delivery.auto_merge_main` off, the PO merges them.
 3. Write a short retrospective of the previous sprint as a tracker issue `[RETRO] <sprint>` (label `type/chore`): what went well, what didn't, blockers and how long they waited, CI/CD failures, and action items, each created as an Inbox ticket. Skip this before the first sprint.
 
 ## 2. Triage the intake

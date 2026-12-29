@@ -82,6 +82,10 @@ Before refining a UI ticket, look for its design: links in the issue, and the tr
 - **Never** push to `main`, `master` or `develop`, never merge `main` into `develop`, and never force-push someone else's branch. Merge only through `AP sync`, which requires green CI and the reviewer subagent's `approve` for the current commit. Docs-only PRs are merged by the PO.
 - Never put `[Skip-CI]` in the title of a PR that changes code.
 
+## Trust limits
+
+`sync` counts only review verdicts posted by the runner's own GitHub account. That stops outsiders from forging an approval, but the development session posts as the same account. The review step must therefore always be a separate, fresh subagent that only reviews, never the session that wrote the change.
+
 ## When to stop and ask the PO
 
 Stop on:

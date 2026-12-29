@@ -943,7 +943,8 @@ def checks_state(pr: dict, needs_checks: bool) -> str:
     if not rollup:
         return "pending" if needs_checks else "green"
     states = [(c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in rollup]
-    if any(s in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for s in states):
+    # CANCELLED is usually a run superseded by a newer one (cancel-in-progress): wait for that one instead.
+    if any(s in ("FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for s in states):
         return "failed"
     if all(s in ("SUCCESS", "NEUTRAL", "SKIPPED") for s in states):
         return "green"
@@ -1190,11 +1191,16 @@ def plan_repo_release(cfg: dict, name: str, path: pathlib.Path, base: str, statu
             "snapshot": run(["git", "rev-parse", "origin/develop"], cwd=str(path))}
     log = run(["git", "log", "--reverse", "--first-parent", "--format=%H%x09%P%x09%s",
                f"origin/{base}..{plan['snapshot']}"], cwd=str(path))
+    # Commits whose change main already has (e.g. a hotfix backport): reverting one would undo the hotfix.
+    on_main = {l.split()[1] for l in run(["git", "cherry", f"origin/{base}", plan["snapshot"]], cwd=str(path)).splitlines()
+               if l.startswith("- ")}
     for line in filter(None, log.splitlines()):
         sha, parents, subject = line.split("\t", 2)
         tickets = commit_tickets(cfg, name, sha)
         entry = (sha, subject, sorted(tickets or []), len(parents.split()) > 1)
-        if tickets is None:
+        if sha in on_main:
+            plan["keep"].append((sha, subject, [], False))  # already in production; never revert
+        elif tickets is None:
             plan["unmapped"].append(entry)
         elif tickets and not all(shippable(t) for t in tickets):
             plan["hold"].append(entry)
@@ -1278,6 +1284,8 @@ def cmd_release(a) -> None:
     rel = releases.setdefault(sprint, {"prs": [], "ship": out["ship"], "hold": out["hold"], "state": "partial",
                                        "created": today().isoformat()})
     rel.update({"ship": out["ship"], "hold": out["hold"], "state": "partial"})
+    rel["prs"] = [p for p in rel["prs"]
+                  if (gh_json("pr", "view", p["url"], "--json", "state") or {}).get("state") != "CLOSED"]
     done = {p["repo"] for p in rel["prs"]}
     for name, path, base, pl in plans:
         if name in done or (not any(k[2] for k in pl["keep"]) and not pl["reapply"]):
@@ -1349,7 +1357,7 @@ def cmd_sprint_next(a) -> None:
     else:
         # No sprint started by this tool yet (new, or upgraded from 0.1.x): read the board. The sprint that
         # contains today counts as started if any card is in it; otherwise it is the one to start now.
-        last = 0
+        last, cards = 0, None
         for i in its:
             k, start = num(i), dt.date.fromisoformat(i["startDate"])
             if k is None:
@@ -1357,14 +1365,17 @@ def cmd_sprint_next(a) -> None:
             if start + dt.timedelta(days=i["duration"]) <= t:
                 last = max(last, k)  # finished
             elif start <= t:
-                used = any(x["sprint"] == i["title"] for x in board_items(cfg))
+                cards = board_items(cfg) if cards is None else cards
+                used = any(x["sprint"] == i["title"] for x in cards)
                 last = max(last, k if used else k - 1)
     n = last + 1
     new = []
     for i in its:
         k, start = num(i), dt.date.fromisoformat(i["startDate"])
         it = {"id": i["id"], "title": i["title"], "startDate": i["startDate"], "duration": i["duration"]}
-        if k is not None and k >= n:
+        if k is None:
+            pass  # not a "Sprint N" iteration: leave it as it is
+        elif k >= n:
             it["startDate"], it["duration"] = (t + dt.timedelta(days=length * (k - n))).isoformat(), length
         elif start + dt.timedelta(days=i["duration"]) > t:  # an earlier sprint still running: end it yesterday
             if start >= t:

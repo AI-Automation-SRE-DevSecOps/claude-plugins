@@ -72,6 +72,7 @@ Other rules:
 - **CI failure, conflict or review changes:** the card goes back to *In Progress* with `ci-failed`, `merge-conflict` or `review-changes`, and the runner fixes it first.
 - **UI tickets** first get a design spec PR (**In Design**); building starts when you merge it.
 - **Docs-only tickets** are Done when you merge their PR.
+- **`[Skip-CI]`** in a PR title skips lint, test and image; editing the title re-runs CI. A release never reverts a change that is already on `main`, such as a hotfix.
 - **Pause** the runner with `touch .scrum-autopilot/PAUSED`. Logs are in `.scrum-autopilot/logs/`.
 
 The runner never pushes to `main` or `develop`. It merges only through `autopilot.py sync`, which requires green CI and the reviewer's approval of the PR's current commit.
