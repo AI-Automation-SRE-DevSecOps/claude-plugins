@@ -36,6 +36,13 @@ Ask:
   4. Merge into `main` (push): run CD to production? (`push_main_cd`, default yes)
 
   Any PR whose title contains `[Skip-CI]` skips lint, test and image (the branch check still runs).
+- **Pipeline per service.** Each code repo gets the full professional pipeline for its type (`pipeline`: backend for `api`/`worker`/`infra`, `web`, `mobile`, `library`; override with `repos[].pipeline`). Show the stage list for each repo's type from the README. Stages that need a provider or secrets are off until their switch is on. Ask per repo which to turn on now and record them in `repos[].stages` (e.g. `{"enable_android_release": false, "enable_ios_release": false}`):
+  - backend: deploy, DB migrations, smoke test (and its `HEALTHCHECK_URL`), CodeQL (needs GitHub Advanced Security on private repos)
+  - web: deploy, CDN purge, smoke test, end-to-end tests, bundle-size budget, CodeQL
+  - mobile: **Android release** (Play), **iOS release** (TestFlight / App Store), iOS build in CI (macOS minutes), crash-symbol upload; the toolchain version (`FLUTTER_VERSION` repository variable)
+  - library: publish on a version tag
+
+  Security scans always run and stay report-only until `security_blocking` is on. Turn it on once the existing findings are fixed.
 - **Who merges.** `main`/`master` and `develop` are protected: no direct pushes, and a PR needs 1 review, which the owner bypasses. Claude opens PRs with the owner's account, so it can merge without the PO. Before every such merge, an independent reviewer subagent reviews the PR against `review-criteria.md`, and only an `approve` verdict on the current commit merges. Ask:
   - auto-merge into `develop` (`delivery.auto_merge`, default yes)
   - auto-merge release and hotfix PRs into `main` (`delivery.auto_merge_main`, default no: the PO clicks merge for production)
@@ -48,8 +55,9 @@ Write `.scrum-autopilot/config.json` with the keys described in the skill (`repo
 
 ## 4. Create on GitHub
 1. `AP repos --dry-run` -> show `would_add` / `kept_existing` per repo -> confirm -> `AP repos`. New repos get the scaffold on `develop` and `main` (only `main` for `docs_only` repos, which get templates and `AGENTS.md` but no CI/CD or hook). For adopted repos, AP opens a `chore/scrum-autopilot-setup` PR that never overwrites existing files and skips files whose role is already covered under another name (e.g. `docs/github-branch-policy.md`). If open backlog tickets cover the same setup work (CI, develop branch, hooks), link the setup PR to them.
-2. `AP board`, then `AP labels --dry-run` -> show -> `AP labels` (only creates missing labels; existing ones are never changed). Tell the user the board's manual steps (views) from the output.
-3. `AP protect --dry-run` and show the result. If rulesets are unavailable (private repos on a Free plan), explain the choices: upgrade the plan, make the repos public, or keep the pre-push hook + CI check only. Then run `AP protect` when there's something to apply.
+2. `AP pipeline --dry-run` -> show the stage switches per repo -> `AP pipeline` (sets them as repository variables; re-run after changing `repos[].stages`).
+3. `AP board`, then `AP labels --dry-run` -> show -> `AP labels` (only creates missing labels; existing ones are never changed). Tell the user the board's manual steps (views) from the output.
+4. `AP protect --dry-run` and show the result. If rulesets are unavailable (private repos on a Free plan), explain the choices: upgrade the plan, make the repos public, or keep the pre-push hook + CI check only. Then run `AP protect` when there's something to apply.
 
 ## 5. Other services
 Ask which services the project deploys to or depends on (container registry - GHCR works with no setup; hosting such as Railway, Fly.io, Render, DigitalOcean, GCP, AWS; error tracking such as Sentry; app stores). For each one chosen:

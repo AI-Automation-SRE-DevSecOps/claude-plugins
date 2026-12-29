@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0
+- **Pipelines per service type** (`templates/pipelines/{backend,web,mobile,library}`), replacing the single CI/CD template. Every professional stage is present:
+  - Backend: lint, tests and build; secret and dependency scans; CodeQL; image with Trivy scan, SBOM and push; migrations, deploy, smoke test, rollback and release tag.
+  - Web: as backend, plus bundle budget, end-to-end tests and CDN purge.
+  - Mobile: analyze, tests and coverage; Android and iOS builds; Play internal/production with staged rollout; TestFlight and App Store submit; crash symbols; release tag.
+  - Library: publish on a tag.
+- **Stage switches.** Stages needing a provider or secrets are off until their repository variable (`ENABLE_…`) is `true`, and each has a marked `>>> REPLACE` step. `init-project` asks per repo, for example Android, iOS or both. The new `pipeline` command applies `repos[].stages` as repository variables.
+- Security scans (gitleaks on the PR's commits, osv-scanner) always run and are report-only until `SECURITY_BLOCKING`. Image scans are report-only until `IMAGE_SCAN_BLOCKING`.
+- Flutter is pinned through the `FLUTTER_VERSION` repository variable, and `flutter test --coverage` uploads coverage.
+- **Review hardening:**
+  - CD stages use `!cancelled()` and explicit result checks, so there's no deploy after a failed or cancelled migration and no release tag unless every stage that ran succeeded.
+  - Rollback runs only after a failed deploy or smoke test. Release tags are idempotent on re-run.
+  - GHCR tags are always lowercase.
+  - Library repos count as released on merge, because they ship by tag.
+  - TestFlight upload uses Apple's `altool` with an API key, and the Play upload action is pinned to a commit.
+  - Permissions are scoped per job.
+  - Report-only scans are set per step, so they never mark a check failed, and osv-scanner passes on repos without lockfiles.
+  - `pipeline` validates switch names, reads `"false"` correctly and never overwrites a value set on GitHub unless the config sets it.
+  - Flutter format and analyze block only on the files a PR changes, and report the rest.
+
 ## 0.2.1
 - **`release`:** a ticket counts as hotfixed, so its develop commits are never reverted, only when it has a **merged `hotfix/*` PR into `main`**. The `hotfix` label is also an intake label anyone can set, so it no longer keeps unapproved code in a release.
 - **`release`:** a partly merged release is reported as blocked instead of failing every daily run. Closed release PRs' tickets drop out of the ship list immediately.

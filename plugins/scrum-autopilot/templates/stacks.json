@@ -1,5 +1,6 @@
 {
   "go": {
+    "codeql": "go",
     "setup": "- uses: actions/setup-go@v5\n  with:\n    go-version-file: go.mod\n# golangci-lint v2 (also checks gofmt/goimports). only-new-issues: findings in code\n# this PR doesn't touch are reported but don't fail the build.\n- uses: golangci/golangci-lint-action@v9\n  with:\n    version: v2.16.0\n    only-new-issues: true",
     "lint": "go vet ./...",
     "test": "go test -race ./...",
@@ -8,6 +9,7 @@
     "lint_files": {"golangci.yml": ".golangci.yml"}
   },
   "node": {
+    "codeql": "javascript-typescript",
     "setup": "- uses: actions/setup-node@v4\n  with:\n    node-version: 20\n    cache: npm\n- run: npm ci",
     "lint": "npm run lint --if-present",
     "test": "npm test --if-present",
@@ -15,6 +17,7 @@
     "verify": "npm ci && npm run lint --if-present && npm test --if-present"
   },
   "python": {
+    "codeql": "python",
     "setup": "- uses: actions/setup-python@v5\n  with:\n    python-version: '3.12'\n- run: |\n    python -m pip install --upgrade pip ruff pytest\n    if [ -f requirements.txt ]; then pip install -r requirements.txt; fi\n    if [ -f pyproject.toml ]; then pip install -e . || true; fi",
     "lint": "ruff check .\nruff format --check .",
     "test": "pytest -q || [ $? -eq 5 ]",
@@ -23,13 +26,18 @@
     "lint_files": {"ruff.toml": "ruff.toml"}
   },
   "flutter": {
-    "setup": "- uses: subosito/flutter-action@v2\n  with:\n    channel: stable\n    cache: true\n- run: flutter pub get",
-    "lint": "dart format --output=none --set-exit-if-changed lib test\nflutter analyze",
-    "test": "flutter test",
+    "setup": "- uses: subosito/flutter-action@v2\n  with:\n    channel: stable\n    flutter-version: ${{ vars.FLUTTER_VERSION }}\n    cache: true\n- run: flutter pub get",
+    "lint": "# Blocking for the Dart files this PR changes (existing code isn't held against it); report the rest.\nBASE=\"origin/${GITHUB_BASE_REF:-develop}\"\nCHANGED=()\nwhile IFS= read -r f; do CHANGED+=(\"$f\"); done < <(git diff --name-only --diff-filter=ACMR \"$BASE\"...HEAD -- '*.dart')\nif [ \"${#CHANGED[@]}\" -gt 0 ]; then\n  dart format --output=none --set-exit-if-changed \"${CHANGED[@]}\"\n  flutter analyze --no-pub \"${CHANGED[@]}\"\nfi\nflutter analyze --no-pub > \"$RUNNER_TEMP/analyze.txt\" 2>&1 || echo \"::warning::analyzer findings in code this PR doesn't touch (report only)\"\ntail -20 \"$RUNNER_TEMP/analyze.txt\"",
+    "test": "flutter test --coverage",
     "build": "flutter build apk --debug",
+    "build_android_ci": "flutter build apk --debug",
+    "build_ios_ci": "flutter build ios --release --no-codesign",
+    "build_android_release": "flutter build appbundle --release --build-number=${{ needs.version.outputs.build_number }}",
+    "build_ios_release": "flutter build ipa --release --build-number=${{ needs.version.outputs.build_number }} --export-options-plist=ios/ExportOptions.plist",
     "verify": "flutter pub get && flutter analyze && flutter test"
   },
   "java": {
+    "codeql": "java-kotlin",
     "setup": "- uses: actions/setup-java@v4\n  with:\n    distribution: temurin\n    java-version: '21'\n- uses: gradle/actions/setup-gradle@v4",
     "lint": "./gradlew --no-daemon spotlessCheck || echo 'no spotless task; skipped'",
     "test": "./gradlew --no-daemon check",

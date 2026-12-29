@@ -43,6 +43,17 @@ It asks questions, shows a preview before every change on GitHub, and is safe to
 | Who merges | `develop` and `main` are protected (no direct pushes; PR with 1 review, which the owner bypasses). Claude opens PRs with your account and merges them after a reviewer subagent approves. Choose whether that includes PRs into `main`. |
 | Automation | The daily runner (`scheduler install`): every 2 h within a time window, it runs the sprint |
 
+**Pipelines per service type.** Every stage a professional pipeline has is generated. Stages that need a provider or secrets are switched on with repository variables (`ENABLE_…`) and skip until then; each has a `>>> REPLACE` step for your provider.
+
+| Type | CI (PR into `develop`) | CD: push to `develop` (pre-production) | CD: push to `main` (production) |
+|---|---|---|---|
+| Backend (`api`, `worker`) | lint, unit tests, build · secret + dependency scan · [CodeQL] · image build, vulnerability scan, SBOM, push | image · [migrations] · [deploy] · [smoke test] | same, plus [rollback on failure] and a release tag |
+| Web | lint, typecheck, tests, build · [bundle budget] · [end-to-end] · scans · [CodeQL] | [image] · [deploy] · [CDN purge] · [smoke test] | same, plus [rollback] and a release tag |
+| Mobile | format, analyze, tests + coverage · scans · Android build · [iOS build] | build number · [Android → Play internal track] · [iOS → TestFlight] · [crash symbols] | [Play production, staged rollout] · [App Store submit] · release tag |
+| Library | lint, tests, build · scans · [CodeQL] | none | on a `v*` tag: tests · [publish] · GitHub release |
+
+`[bracketed]` = off until its switch is on. Choose Android, iOS or both per app. Security scans report and don't block until `SECURITY_BLOCKING` is on.
+
 **Then, by hand:**
 1. Merge the setup PRs.
 2. In each code repo clone, run `git config core.hooksPath .githooks`.

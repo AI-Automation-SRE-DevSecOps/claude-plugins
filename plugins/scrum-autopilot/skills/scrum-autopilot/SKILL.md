@@ -15,7 +15,7 @@ A workspace is the folder that holds the project's repo clones. Its config is `.
 |---|---|
 | `owner`, `owner_type` | GitHub org or user that owns repos and the board |
 | `tracker_repo` | Repo whose issues are the tickets (usually the spec/docs repo) |
-| `repos[]` | `name`, `type` (api, web, mobile, worker, spec, infra, library), `stack` (go, node, python, flutter, java, generic), `path`, optional `component` (label suffix), optional `docs_only` (default `true` for `spec`: no `develop`, no CI/CD, PRs into the default branch, merged by the PO) |
+| `repos[]` | `name`, `type` (api, web, mobile, worker, spec, infra, library), `stack` (go, node, python, flutter, java, generic), `path`, optional `component` (label suffix), optional `docs_only` (default `true` for `spec`: no `develop`, no CI/CD, PRs into the default branch, merged by the PO), optional `pipeline` (backend, web, mobile, library; default from `type`) and `stages` (stage switches, applied by `AP pipeline`) |
 | `project` | Board number, id, url and field/option ids (written by `autopilot.py board`) |
 | `sprint` | `length_weeks`; `current`, `current_title`, `current_start`, `current_end` (written by `sprint-next`) |
 | `releases` | One entry per released sprint: release PRs, shipped and held tickets, state (written by `release` and `sync`) |
@@ -37,7 +37,8 @@ A workspace is the folder that holds the project's repo clones. Its config is `.
 - `AP sprint-next`: starts the next sprint number today; later sprints shift after it.
 - `AP status-update --body TEXT`: posts the sprint goal as a board status update.
 - `AP review-record <pr> --verdict approve|changes --summary-file F`: records the reviewer subagent's verdict for the PR's current commit.
-- Setup: `preflight`, `repos`, `board`, `labels`, `protect`, `scheduler install|uninstall|status`.
+- Setup: `preflight`, `repos`, `pipeline` (stage switches as repository variables), `board`, `labels`, `protect`, `scheduler install|uninstall|status`.
+- A ticket that enables a pipeline stage (deploy, store release...) replaces the stage's `>>> REPLACE` step, asks the PO for the secrets it names, then sets the switch in `repos[].stages` and runs `AP pipeline`.
 
 ## Board status flow
 

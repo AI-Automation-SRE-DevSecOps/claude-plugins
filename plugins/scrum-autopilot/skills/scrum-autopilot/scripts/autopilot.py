@@ -21,6 +21,7 @@ Subcommands (run with --help for options):
   sprint-next          start the next sprint: Sprint N+1 starts today, later sprints follow
   status-update        post a board status update (sprint goal) for the current sprint
   review-record        post the reviewer subagent's verdict on a PR (sync merges only approved commits)
+  pipeline             set each repo's CI/CD stage switches (repository variables) from config
   scheduler            install | uninstall | status of the local daily runner
 """
 from __future__ import annotations
@@ -240,12 +241,38 @@ def pipeline_values(cfg: dict) -> dict[str, str]:
             "PREPROD_ENV": pl.get("preprod_env", "staging")}
 
 
+PIPELINE_KIND = {"api": "backend", "worker": "backend", "service": "backend", "infra": "backend",
+                 "web": "web", "mobile": "mobile", "library": "library"}
+
+# Stage switches (repository variables). Value = default that `pipeline` sets; init asks about each.
+STAGE_SWITCHES = {
+    "backend": {"ENABLE_DEPLOY": False, "ENABLE_MIGRATIONS": False, "ENABLE_SMOKE_TEST": False, "ENABLE_CODEQL": False,
+                "SECURITY_BLOCKING": False, "IMAGE_SCAN_BLOCKING": False},
+    "web": {"ENABLE_DEPLOY": False, "ENABLE_CDN_PURGE": False, "ENABLE_SMOKE_TEST": False, "ENABLE_E2E": False,
+            "ENABLE_BUNDLE_BUDGET": False, "ENABLE_CODEQL": False, "SECURITY_BLOCKING": False,
+            "IMAGE_SCAN_BLOCKING": False},
+    "mobile": {"ENABLE_ANDROID_RELEASE": False, "ENABLE_IOS_RELEASE": False, "ENABLE_IOS_BUILD": False,
+               "ENABLE_CRASH_SYMBOLS": False, "SECURITY_BLOCKING": False},
+    "library": {"ENABLE_PUBLISH": False, "ENABLE_CODEQL": False, "SECURITY_BLOCKING": False},
+}
+
+
+def pipeline_kind(repo: dict) -> str:
+    kind = repo.get("pipeline") or PIPELINE_KIND.get(repo.get("type", ""), "backend")
+    if kind not in STAGE_SWITCHES:
+        raise Fail(f"{repo['name']}: unknown pipeline {kind!r}; use one of {sorted(STAGE_SWITCHES)}")
+    return kind
+
+
 def scaffold_files(cfg: dict, repo: dict, base: str = "main") -> dict[str, str]:
     """Return {relative path: content} for one repo."""
     st = stacks()
     stack = st.get(repo.get("stack", ""), st["generic"])
     kind = repo.get("type", "service")
     ships_image = kind in ("api", "web", "worker", "service")
+    kind_dir = TEMPLATES / "pipelines" / pipeline_kind(repo)
+    common = TEMPLATES / "pipelines" / "common"
+    todo = "echo '>>> REPLACE: no command for this stack; set it in the workflow'"
     values = {
         "REPO": repo["name"],
         "OWNER": cfg["owner"],
@@ -261,7 +288,15 @@ def scaffold_files(cfg: dict, repo: dict, base: str = "main") -> dict[str, str]:
         "PROJECT_URL": cfg.get("project", {}).get("url", ""),
         "BASE": base,
         **pipeline_values(cfg),
+        "BUILD_ANDROID_CI": indent(stack.get("build_android_ci", todo), 10),
+        "BUILD_IOS_CI": indent(stack.get("build_ios_ci", todo), 10),
+        "BUILD_ANDROID_RELEASE": indent(stack.get("build_android_release", todo), 10),
+        "BUILD_IOS_RELEASE": indent(stack.get("build_ios_release", todo), 10),
     }
+    values["BRANCH_CHECK_JOB"] = (common / "branch-check.yml").read_text().rstrip("\n")
+    values["SECURITY_JOB"] = render((common / "security.yml").read_text(), values).rstrip("\n")
+    values["CODEQL_JOB"] = (render((common / "codeql.yml").read_text(), {**values, "CODEQL_LANG": stack["codeql"]})
+                            .rstrip("\n") if stack.get("codeql") else "")
     if docs_only(repo):
         files = {
             ".github/ISSUE_TEMPLATE/story.yml": (TEMPLATES / "github/ISSUE_TEMPLATE/story.yml").read_text(),
@@ -274,8 +309,8 @@ def scaffold_files(cfg: dict, repo: dict, base: str = "main") -> dict[str, str]:
             files["docs/definition-of-done.md"] = render((TEMPLATES / "definition-of-done.md").read_text(), values)
         return files
     files = {
-        ".github/workflows/ci.yml": render((TEMPLATES / "workflows/ci.yml.tmpl").read_text(), values),
-        ".github/workflows/cd.yml": render((TEMPLATES / "workflows/cd.yml.tmpl").read_text(), values),
+        ".github/workflows/ci.yml": render((kind_dir / "ci.yml.tmpl").read_text(), values),
+        ".github/workflows/cd.yml": render((kind_dir / "cd.yml.tmpl").read_text(), values),
         ".githooks/pre-push": (TEMPLATES / "hooks/pre-push").read_text(),
         ".github/ISSUE_TEMPLATE/story.yml": (TEMPLATES / "github/ISSUE_TEMPLATE/story.yml").read_text(),
         ".github/ISSUE_TEMPLATE/bug.yml": (TEMPLATES / "github/ISSUE_TEMPLATE/bug.yml").read_text(),
@@ -963,6 +998,13 @@ def cd_state(cfg: dict, repo_full: str, sha: str) -> tuple[str, str]:
     """State of the CD workflow run for a merge commit on main: success | pending | failed.
     No run yet counts as pending while production CD is configured (GitHub registers the run a few seconds
     after the merge); without production CD it counts as success."""
+    repo = repo_by_full(cfg, repo_full)
+    try:
+        kind = pipeline_kind(repo) if repo else "backend"
+    except Fail:
+        kind = "backend"  # a bad config value is reported by `pipeline`/`repos`; don't stop sync over it
+    if kind == "library":
+        return "success", ""  # libraries ship by version tag; merging deploys nothing
     if not sha:
         return "pending", ""
     out = gh("run", "list", "-R", repo_full, "--workflow", "cd.yml", "--commit", sha, "--limit", "5",
@@ -1428,6 +1470,38 @@ def cmd_sprint_next(a) -> None:
     emit(res)
 
 
+def cmd_pipeline(a) -> None:
+    """Set each code repo's stage switches (repository variables) from config: repos[].stages overrides defaults."""
+    cfg, _ = load_config()
+    out = []
+    for repo in cfg["repos"]:
+        if docs_only(repo):
+            continue
+        name, kind = full(cfg, repo["name"]), pipeline_kind(repo)
+        defaults = STAGE_SWITCHES[kind]
+        explicit = {k.upper(): str(v).strip().lower() in ("true", "1", "yes", "on")
+                    for k, v in (repo.get("stages") or {}).items()}
+        unknown = sorted(set(explicit) - set(defaults))
+        if unknown:
+            raise Fail(f"{name}: unknown stage switch(es) {unknown}; {kind} has {sorted(defaults)}")
+        have = {v["name"]: v["value"] for v in gh_json("variable", "list", "-R", name, "--json", "name,value") or []}
+        changed, switches = {}, {}
+        for var, default in defaults.items():
+            # repos[].stages is authoritative; a default never overwrites a value someone set on GitHub.
+            if var in explicit:
+                val = "true" if explicit[var] else "false"
+            else:
+                val = have.get(var, "true" if default else "false")
+            switches[var] = val
+            if have.get(var) != val:
+                changed[var] = val
+                if not a.dry_run:
+                    gh("variable", "set", var, "-R", name, "--body", val)
+        out.append({"repo": name, "pipeline": kind, "switches": switches,
+                    "would_change" if a.dry_run else "changed": changed})
+    emit(out)
+
+
 def cmd_status_update(a) -> None:
     cfg, _ = load_config()
     cur = current_iteration(cfg)
@@ -1527,6 +1601,7 @@ def main() -> None:
     p = sub.add_parser("sync"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_sync)
     p = sub.add_parser("release"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_release)
     p = sub.add_parser("sprint-next"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_sprint_next)
+    p = sub.add_parser("pipeline"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_pipeline)
     p = sub.add_parser("review-record"); p.add_argument("pr"); p.add_argument("--verdict", required=True, choices=["approve", "changes"])
     p.add_argument("--summary-file"); p.set_defaults(fn=cmd_review_record)
     p = sub.add_parser("status-update"); p.add_argument("--body", required=True)
