@@ -24,9 +24,9 @@ Take the first of these that exists:
 1. `$ARGUMENTS`, if given.
 2. *In Progress* with `ci-failed`, `merge-conflict` or `human-changes`: fix that PR first. Read the failing CI log (`gh run view --log-failed`), the conflict, or the review comments.
 3. *In Progress* or *In QC* with a hand-off comment: resume it. With the sdlc engine, find its run with `/sdlc-team:status`.
-4. `AP items --status "Ready for Dev" --current-sprint`: the first item labelled `hotfix`, then the first whose "Depends on" tickets are all *Done*, *Approved* or *Ready for Human Review* and that isn't labelled `blocked`.
+4. `AP items --status "Ready for Dev" --current-sprint`: the first item labelled `hotfix`, then the first whose "Depends on" tickets are all met and that isn't labelled `blocked`. A ticket dependency is met when its board status is *Done*, *Approved* or *Ready for Human Review*; a `po-action` dependency is judged only by its issue being closed (`gh issue view <n> --json state`), whatever its board status.
 
-Never pick a ticket labelled `po-action`: it is the PO's to do. A `po-action` dependency counts as met only when its issue is closed (`gh issue view <n> --json state`); until then the ticket isn't pickable. If nothing is left, report "sprint backlog empty" and stop. Never pull from Inbox.
+Never pick a ticket labelled `po-action`: it is the PO's to do. If nothing is left, report "sprint backlog empty" and stop. Never pull from Inbox.
 
 ## 2. Work the ticket
 1. **Claim:** `AP set <issue> --status "In Progress"`, assign it to the authenticated user, and post a short stand-up comment: what, and the plan in one line. For a Refined ticket, the PO's latest comment is the requirement.
