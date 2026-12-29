@@ -942,9 +942,14 @@ def checks_state(pr: dict, needs_checks: bool) -> str:
     rollup = pr.get("statusCheckRollup") or []
     if not rollup:
         return "pending" if needs_checks else "green"
-    states = [(c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in rollup]
-    # CANCELLED is usually a run superseded by a newer one (cancel-in-progress): wait for that one instead.
-    if any(s in ("FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for s in states):
+    latest: dict[str, dict] = {}  # several runs of one check (e.g. cancel-in-progress): the newest counts
+    for c in rollup:
+        key = c.get("name") or c.get("context") or str(id(c))
+        when = c.get("startedAt") or c.get("completedAt") or ""
+        if key not in latest or when >= (latest[key].get("startedAt") or latest[key].get("completedAt") or ""):
+            latest[key] = c
+    states = [(c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in latest.values()]
+    if any(s in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for s in states):
         return "failed"
     if all(s in ("SUCCESS", "NEUTRAL", "SKIPPED") for s in states):
         return "green"
@@ -1185,8 +1190,10 @@ def ticket_label(url: str) -> str:
     return f"{m.group(1)} issue {m.group(2)}" if m else url
 
 
-def plan_repo_release(cfg: dict, name: str, path: pathlib.Path, base: str, status: dict) -> dict:
-    shippable = lambda u: status.get(u) in SHIPPABLE
+def plan_repo_release(cfg: dict, name: str, path: pathlib.Path, base: str, status: dict,
+                      hotfix: set[str] | None = None) -> dict:
+    # Done tickets are in production; hotfix tickets have their fix on main already (maybe before Done).
+    shippable = lambda u: status.get(u) in SHIPPABLE or u in (hotfix or set())
     plan = {"keep": [], "hold": [], "reapply": [], "unmapped": [], "ship": set(), "hold_tickets": set(),
             "snapshot": run(["git", "rev-parse", "origin/develop"], cwd=str(path))}
     log = run(["git", "log", "--reverse", "--first-parent", "--format=%H%x09%P%x09%s",
@@ -1240,10 +1247,16 @@ def cmd_release(a) -> None:
     if rel and rel.get("state") != "partial" and not a.force:
         emit({"sprint": sprint, "action": "already released or in progress", "release": rel})
         return
+    if rel and (rel.get("state") in ("done", "cd-failed") or any(
+            (gh_json("pr", "view", p["url"], "--json", "state") or {}).get("state") == "MERGED" for p in rel["prs"])):
+        # Re-planning now would count tickets approved since as shipped although no release PR carries them.
+        raise Fail(f"{sprint}'s release is already (partly) merged; approved work since then ships next sprint")
     if today() < end and not a.force:
         emit({"sprint": sprint, "action": f"not due: the release runs on the sprint's last day ({end})"})
         return
-    status = {i["url"]: i["status"] for i in board_items(cfg)}
+    items = board_items(cfg)
+    status = {i["url"]: i["status"] for i in items}
+    hotfix = {i["url"] for i in items if "hotfix" in (i.get("labels") or [])}
     num = re.sub(r"\D", "", sprint) or sprint
     head = f"release/sprint-{num}"
     out = {"sprint": sprint, "repos": [], "ship": set(), "hold": set()}
@@ -1257,7 +1270,7 @@ def cmd_release(a) -> None:
             out["repos"].append({"repo": name, "action": "no develop branch"})
             continue
         base = default_branch(name)
-        pl = plan_repo_release(cfg, name, path, base, status)
+        pl = plan_repo_release(cfg, name, path, base, status, hotfix)
         out["ship"] |= pl["ship"]
         out["hold"] |= pl["hold_tickets"]
         fmt = lambda xs: [f"{s[:7]} {t}" for s, t, _, _ in xs]
@@ -1281,9 +1294,9 @@ def cmd_release(a) -> None:
         out["action"] = "dry run"
         emit(out)
         return
-    rel = releases.setdefault(sprint, {"prs": [], "ship": out["ship"], "hold": out["hold"], "state": "partial",
+    rel = releases.setdefault(sprint, {"prs": [], "ship": [], "hold": out["hold"], "state": "partial",
                                        "created": today().isoformat()})
-    rel.update({"ship": out["ship"], "hold": out["hold"], "state": "partial"})
+    rel.update({"hold": out["hold"], "state": "partial"})
     rel["prs"] = [p for p in rel["prs"]
                   if (gh_json("pr", "view", p["url"], "--json", "state") or {}).get("state") != "CLOSED"]
     done = {p["repo"] for p in rel["prs"]}
@@ -1327,7 +1340,9 @@ def cmd_release(a) -> None:
                     "Rollback: revert this merge commit on `main`.")
             existing = gh("pr", "create", "-R", name, "--base", base, "--head", head, "--title", f"release: {sprint}",
                           "--body", body)
-        rel["prs"].append({"repo": name, "url": existing})
+        # Each PR keeps the tickets it ships, fixed when it is created; sync moves exactly these to Done.
+        rel["prs"].append({"repo": name, "url": existing, "ship": sorted(pl["ship"])})
+        rel["ship"] = sorted({t for p in rel["prs"] for t in p.get("ship", [])})
         save_config(cfg, cpath)  # after every repo, so a failure in the next one loses nothing
     rel["state"] = "open"
     save_config(cfg, cpath)
