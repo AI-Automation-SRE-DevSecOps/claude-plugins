@@ -25,7 +25,7 @@ Start the next sprint. Load the `scrum-autopilot` skill first; AP = `python3 ${C
 1. Read the board: `AP items`. For each candidate, read its "Depends on #n" list from the issue body.
 2. Candidates, in this order:
    1. **Refined**: tickets the PO sent back after testing. Read the PO's comment; it is the new requirement.
-   2. **Carry-over**: *Ready for Dev*, *In Progress*, *In QC* from the previous sprint. *Ready for Human Review* and *Approved* tickets stay where they are; they're already built.
+   2. **Carry-over**: *Ready for Dev*, *In Progress*, *In QC* from the previous sprint. *Blocked* tickets carry over too; list each with its open question so the PO can answer during planning. *Ready for Human Review* and *Approved* tickets stay where they are; they're already built.
    3. **Urgent** items from triage.
    4. **Inbox** by priority (P0, P1, P2), except `po-action` tickets.
 3. **Prerequisites.** Follow the skill's *Prerequisites (PO actions)* section: for each candidate, find missing accounts, credentials, paid services, domains, legal texts or decisions; create or reuse `[PRE-NN]` `po-action` tickets and add them to Depends on. They are the PO's to-do list, not sprint tickets.
