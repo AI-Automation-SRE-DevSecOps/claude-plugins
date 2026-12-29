@@ -59,6 +59,10 @@ Inbox / Refined -> (In Design) -> Ready for Dev -> In Progress <-> Blocked -> In
 - **Done**: released to production and CD on `main` passed (`sync` closes the issue). If the PO finds a problem in production, they drag it to Refined.
 - Docs-only tickets (all PRs in `docs_only` repos) go to **Done** as soon as the PO merges them.
 
+## Ticket codes
+
+Ticket titles are `[<CODE>-<NN>] <what>`. CODE is a short code for the epic (e.g. `AUTH`, `XP`), NN the ticket number within it. Fixed codes: `PRE` (PO prerequisite, label `po-action`) and `DISC-<repo>-<n>` (from a GitHub Discussion). Whenever you use a code that isn't explained yet, add it to the **Ticket codes** table in the tracker repo's README (code, Epic field name, plain-language meaning; open a docs PR). Never leave a code unexplained.
+
 ## Prerequisites (PO actions)
 Some work can't start until the PO has done something only they can do: create an account (Apple Developer, Google Play, hosting, email, Sentry, Firebase...), pay for a service, create keys or secrets, own a domain, sign an agreement, approve a licence or legal text, or make a product decision.
 - For every candidate ticket, ask: does it need an account, credential, paid service, domain, store record, legal text or decision that doesn't exist yet? Check the repos' secrets and variables (`gh secret list`, `gh variable list`) and the existing `[PRE-NN]` tickets.
