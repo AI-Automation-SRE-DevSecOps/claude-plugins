@@ -7,6 +7,6 @@ Show the current sprint's state, on demand. Load the `scrum-autopilot` skill fir
 
 1. `AP sync`, then `AP items --current-sprint`. Show the PO:
    - the Sprint Goal and the sprint's dates (`sprint` in the config)
-   - tickets by status: *Approved* (ships in the release), *Ready for Human Review* (waiting for the PO to test on staging), still in work, and *blocked* with their questions
+   - tickets by status: *Approved* (ships in the release), *Ready for Human Review* (waiting for the PO to test on pre-production), still in work, and *blocked* with their questions
    - release PRs and their state (`releases` in the config)
-2. If `$ARGUMENTS` is `release`, or the PO asks to release now: `AP release --force`. Report the release PRs, what ships and what is held back. The PO merges them with **Create a merge commit**. The runner then watches CD on `main` and moves shipped tickets to *Done*.
+2. If `$ARGUMENTS` is `release`, or the PO asks to release now: `AP release --force`. Report the release PRs, what ships and what is held back. Run the independent review on each (see `daily-ticket` step 2.7). `AP sync` then merges them with a merge commit (with `delivery.auto_merge_main` off, the PO does), watches CD on `main`, and moves shipped tickets to *Done*.

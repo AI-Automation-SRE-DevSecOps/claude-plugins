@@ -11,8 +11,12 @@ The PO runs only `init-project` and `sprint-start`; the rest of the sprint is au
 - **`sprint-start` planning:** includes *Refined* tickets, follows dependency order, releases and retros the previous sprint. `sprint-review` is optional.
 - **PRs say `Refs`, not `Closes`:** tickets close when they reach production.
 - **Release branches:** CI and the pre-push hook allow `release/*` into `main`.
-- **`protect`:** `develop` gets its own ruleset that needs CI but no approval while auto-merge is on.
 - **`repos`:** no longer proposes merging `main` into `develop` once `main` carries release reverts.
+- **Independent review before every merge:** a fresh reviewer subagent checks each PR against `review-criteria.md` (Google code review, OWASP, tests, contracts, release and hotfix rules). `review-record` pins its verdict to the PR's head commit, and `sync` merges only approved commits. `review-changes` sends a ticket back.
+- **`delivery.auto_merge_main`:** release and hotfix PRs into `main` merge the same way (merge commit for releases; `develop` is never deleted). Merges use the owner's bypass (`--admin`) when a ruleset requires a review.
+- **Pipeline options at init (`pipeline`):** CI on PRs into develop, CD to a named pre-production environment, CI on PRs into main, CD to production. A PR title containing `[Skip-CI]` skips lint, test and image; the branch check always runs.
+- **CD wait:** a fresh merge waits for its CD run instead of counting "no run yet" as success.
+- **`protect`:** `develop` and `main` both require 1 review, which the owner bypasses.
 
 ## 0.1.5
 - `repos` turns GitHub's "automatically delete head branches" **off** for repos with `develop` (it was turned on). With it on, merging a `develop -> main` release PR deleted `develop`. Docs-only repos keep it on.

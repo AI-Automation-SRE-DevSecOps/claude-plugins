@@ -20,6 +20,7 @@ Subcommands (run with --help for options):
   release              end of sprint: develop -> main PR per repo with only Approved tickets (others reverted)
   sprint-next          start the next sprint: Sprint N+1 starts today, later sprints follow
   status-update        post a board status update (sprint goal) for the current sprint
+  review-record        post the reviewer subagent's verdict on a PR (sync merges only approved commits)
   scheduler            install | uninstall | status of the local daily runner
 """
 from __future__ import annotations
@@ -50,8 +51,8 @@ STATUSES = [
     ("Ready for Dev", "BLUE", "Selected for the current sprint"),
     ("In Progress", "YELLOW", "Being implemented"),
     ("In QC", "ORANGE", "PR open: quality gate and CI running; merges into develop when green"),
-    ("Ready for Human Review", "PINK", "Merged into develop and on staging: PO tests it, then moves it to Approved or Refined"),
-    ("Approved", "GREEN", "PO accepted it on staging: ships in the end-of-sprint release"),
+    ("Ready for Human Review", "PINK", "Merged into develop and on pre-production: PO tests it, then moves it to Approved or Refined"),
+    ("Approved", "GREEN", "PO accepted it on pre-production: ships in the end-of-sprint release"),
     ("Done", "GREEN", "Released to production and CD passed"),
 ]
 PRIORITIES = [("P0", "RED", "Must have / urgent"), ("P1", "ORANGE", "Should have"), ("P2", "GRAY", "Nice to have")]
@@ -77,6 +78,7 @@ BASE_LABELS = {
     "merge-conflict": ("D73A4A", "The ticket's PR conflicts with its base branch"),
     "cd-failed": ("B60205", "Deployment failed after merge"),
     "hotfix": ("B60205", "Fixed on main as a hotfix in the current sprint"),
+    "review-changes": ("D93F0B", "The reviewer subagent asked for changes on the PR"),
 }
 
 
@@ -226,6 +228,18 @@ def indent(block: str, n: int) -> str:
     return "\n".join(pad + line if line.strip() else line for line in block.splitlines())
 
 
+def pipeline_values(cfg: dict) -> dict[str, str]:
+    """CI/CD stages chosen at init (config `pipeline`)."""
+    pl = cfg.get("pipeline", {})
+    dev_ci, main_ci = pl.get("pr_develop_ci", True), pl.get("pr_main_ci", True)
+    gate = {(True, True): "true", (True, False): "github.base_ref == 'develop'",
+            (False, True): "github.base_ref != 'develop'", (False, False): "false"}[(bool(dev_ci), bool(main_ci))]
+    targets = [t for t, on in (("PRs into develop", dev_ci), ("PRs into main/master", main_ci)) if on] or ["none"]
+    cd = (["develop"] if pl.get("push_develop_cd", True) else []) + (["main", "master"] if pl.get("push_main_cd", True) else [])
+    return {"CI_GATE": gate, "CI_TARGETS": ", ".join(targets), "CD_BRANCHES": ", ".join(cd) or "no-cd-configured",
+            "PREPROD_ENV": pl.get("preprod_env", "staging")}
+
+
 def scaffold_files(cfg: dict, repo: dict, base: str = "main") -> dict[str, str]:
     """Return {relative path: content} for one repo."""
     st = stacks()
@@ -246,6 +260,7 @@ def scaffold_files(cfg: dict, repo: dict, base: str = "main") -> dict[str, str]:
         "TRACKER": tracker(cfg),
         "PROJECT_URL": cfg.get("project", {}).get("url", ""),
         "BASE": base,
+        **pipeline_values(cfg),
     }
     if docs_only(repo):
         files = {
@@ -624,8 +639,7 @@ def ruleset_body(cfg: dict, repo: dict | None = None, branches: str = "productio
     """branches = production (default branch, main, master) or develop."""
     prot = cfg.get("protection", {})
     docs = bool(repo) and docs_only(repo)
-    auto = cfg.get("delivery", {}).get("auto_merge", cfg.get("delivery", {}).get("auto_merge_on_approval", True))
-    reviews = 0 if branches == "develop" and auto else int(prot.get("required_reviews", 1))
+    reviews = int(prot.get("required_reviews", 1))  # the owner's bypass lets the runner merge
     rules = [
         {"type": "deletion"},
         {"type": "non_fast_forward"},
@@ -666,7 +680,7 @@ def cmd_protect(a) -> None:
         else:
             existing = gh_json("api", f"repos/{name}/rulesets") or []
             results = []
-            # develop gets its own ruleset: CI required, and no approval when the runner auto-merges.
+            # main/master and develop: no direct pushes, PR with 1 review; repo admins (the owner) bypass via PR.
             for branches in (["production"] if docs_only(repo) else ["production", "develop"]):
                 rs = ruleset_body(cfg, repo, branches)
                 match = [r for r in existing if r["name"] == rs["name"]]
@@ -821,9 +835,51 @@ def cmd_triage(a) -> None:
 
 # --------------------------------------------------------------------------- sync, release, sprints
 
-PR_FIELDS = ("number,url,state,title,body,reviewDecision,isDraft,baseRefName,headRefName,mergeable,"
+PR_FIELDS = ("number,url,state,title,body,reviewDecision,isDraft,baseRefName,headRefName,headRefOid,mergeable,"
              "mergeCommit,statusCheckRollup")
-REWORK_LABELS = ("human-changes", "ci-failed", "merge-conflict")
+REWORK_LABELS = ("human-changes", "ci-failed", "merge-conflict", "review-changes")
+REVIEW_TAG = re.compile(r"<!-- scrum-autopilot:review verdict=(approve|changes) sha=([0-9a-f]{40}) -->")
+
+
+def delivery(cfg: dict, key: str, default):
+    d = cfg.get("delivery", {})
+    if key == "auto_merge":
+        return d.get("auto_merge", d.get("auto_merge_on_approval", default))
+    return d.get(key, default)
+
+
+def review_verdict(pr_url: str, head_sha: str) -> str | None:
+    """The reviewer subagent's verdict for the PR's current head commit: approve | changes | None (not reviewed)."""
+    bodies = gh_json("pr", "view", pr_url, "--json", "comments", "--jq", "[.comments[].body]") or []
+    for b in reversed(bodies):
+        m = REVIEW_TAG.search(b)
+        if m and m.group(2) == head_sha:
+            return m.group(1)
+    return None
+
+
+def merge_pr(cfg: dict, url: str, method: str, delete_branch: bool) -> None:
+    """Merge as the owner. With a ruleset requiring a review, the owner's bypass needs --admin."""
+    args = ["pr", "merge", url, f"--{method}"] + (["--delete-branch"] if delete_branch else [])
+    out = run(["gh", *args], check=False)
+    p = gh_json("pr", "view", url, "--json", "state")
+    if p and p["state"] != "MERGED":
+        if cfg.get("protection", {}).get("reviewer_mode", "admin-bypass") == "admin-bypass":
+            gh(*args, "--admin")
+        else:
+            raise Fail(f"merge of {url} failed: {out}")
+
+
+def cmd_review_record(a) -> None:
+    """Post the reviewer subagent's verdict on a PR, pinned to its current head commit."""
+    cfg, _ = load_config()
+    pr = gh_json("pr", "view", a.pr, "--json", "url,headRefOid")
+    summary = pathlib.Path(a.summary_file).read_text() if a.summary_file else ""
+    head = "Approved" if a.verdict == "approve" else "Changes requested"
+    body = (f"**Automated review: {head}** (independent reviewer, commit `{pr['headRefOid'][:7]}`)\n\n{summary}\n\n"
+            f"<!-- scrum-autopilot:review verdict={a.verdict} sha={pr['headRefOid']} -->")
+    gh("pr", "comment", pr["url"], "--body", body)
+    emit({"pr": pr["url"], "verdict": a.verdict, "sha": pr["headRefOid"]})
 
 
 def repo_by_full(cfg: dict, name: str) -> dict | None:
@@ -872,8 +928,12 @@ def checks_state(pr: dict, needs_checks: bool) -> str:
     return "pending"
 
 
-def cd_state(repo_full: str, sha: str) -> tuple[str, str]:
-    """State of the CD workflow run for a commit on main: success | pending | failed | none."""
+def cd_state(cfg: dict, repo_full: str, sha: str) -> tuple[str, str]:
+    """State of the CD workflow run for a merge commit on main: success | pending | failed.
+    No run yet counts as pending while production CD is configured (GitHub registers the run a few seconds
+    after the merge); without production CD it counts as success."""
+    if not sha:
+        return "pending", ""
     out = gh("run", "list", "-R", repo_full, "--workflow", "cd.yml", "--commit", sha, "--limit", "5",
              "--json", "status,conclusion,url", check=False) if sha else ""
     try:
@@ -881,7 +941,7 @@ def cd_state(repo_full: str, sha: str) -> tuple[str, str]:
     except ValueError:  # no cd.yml in this repo
         runs = None
     if not runs:
-        return "none", ""
+        return ("pending" if cfg.get("pipeline", {}).get("push_main_cd", True) else "success"), ""
     r = runs[0]
     if r["status"] != "completed":
         return "pending", r["url"]
@@ -906,8 +966,9 @@ def to_done(cfg: dict, url: str, note: str, dry: bool) -> None:
 
 
 def sync_ticket(cfg: dict, it: dict, dry: bool) -> dict | None:
-    auto_merge = cfg.get("delivery", {}).get("auto_merge", cfg.get("delivery", {}).get("auto_merge_on_approval", True))
-    method = cfg.get("delivery", {}).get("merge_method", "squash")
+    auto_merge = delivery(cfg, "auto_merge", True)
+    auto_main = delivery(cfg, "auto_merge_main", False)
+    method = delivery(cfg, "merge_method", "squash")
     prs = [p for p in linked_prs(cfg, it["url"]) if p["state"] != "CLOSED"]
     if not prs:
         return None
@@ -938,18 +999,31 @@ def sync_ticket(cfg: dict, it: dict, dry: bool) -> dict | None:
             if st == "pending":
                 r["action"] = "waiting: CI running"
                 return r
-        # Auto-merge only into develop. PRs into main (hotfix) and into docs-only repos wait for the PO.
-        mergeable = [p for p in open_prs if p["baseRefName"] == "develop"]
-        if auto_merge:
-            for p in mergeable:
-                if not dry:
-                    gh("pr", "merge", p["url"], f"--{method}", "--delete-branch")
-                p["state"] = "MERGED"
-            if mergeable:
-                r["merged"] = [p["url"] for p in mergeable]
+        # Who merges: develop PRs when auto_merge; main PRs (hotfix) when auto_merge_main; docs-only repos never.
+        def auto(p):
+            if docs_only(repo_by_full(cfg, p["repo"]) or {}):
+                return False
+            return auto_merge if p["baseRefName"] == "develop" else auto_main
+        mergeable = [p for p in open_prs if auto(p)]
+        for p in mergeable:
+            verdict = review_verdict(p["url"], p.get("headRefOid", ""))
+            if verdict == "changes":
+                return rework("review-changes", f"The reviewer subagent asked for changes on {p['url']}.")
+            if verdict != "approve":
+                r["action"] = f"waiting: reviewer subagent has not approved {p['url']} at its current commit"
+                return r
+        for p in mergeable:
+            if not dry:
+                merge_pr(cfg, p["url"], method, delete_branch=True)
+            p["state"] = "MERGED"
+        if mergeable:
+            r["merged"] = [p["url"] for p in mergeable]
+            if any(p["baseRefName"] in ("main", "master") for p in mergeable):
+                r["action"] = "hotfix merged into main; waiting for CD"  # its merge commit is known next run
+                return r
         if any(p["state"] == "OPEN" for p in prs):
             waiting = [p["url"] for p in prs if p["state"] == "OPEN"]
-            r["action"] = "waiting: PO merge of " + ", ".join(waiting)
+            r["action"] = "waiting: manual merge of " + ", ".join(waiting)
             return r
     elif it["status"] != "Ready for Human Review" or open_prs:
         return None
@@ -958,7 +1032,7 @@ def sync_ticket(cfg: dict, it: dict, dry: bool) -> dict | None:
     hotfix = [p for p in prs if p["baseRefName"] in ("main", "master") and
               not docs_only(repo_by_full(cfg, p["repo"]) or {})]
     if hotfix:
-        states = [cd_state(p["repo"], (p.get("mergeCommit") or {}).get("oid", "")) for p in hotfix]
+        states = [cd_state(cfg, p["repo"], (p.get("mergeCommit") or {}).get("oid", "")) for p in hotfix]
         if any(s == "pending" for s, _ in states):
             r["action"] = "waiting: CD running on main"
         elif any(s == "failed" for s, _ in states):
@@ -981,7 +1055,7 @@ def sync_ticket(cfg: dict, it: dict, dry: bool) -> dict | None:
             set_fields(cfg, it["url"], status="Ready for Human Review")
             gh("issue", "edit", it["url"], "--remove-label", ",".join(REWORK_LABELS), check=False)
         comment_once(it["url"], "on-staging", "Merged into `develop`: " + ", ".join(p["url"] for p in prs) +
-                     ". CD deploys it to staging. Please test it there, then move this card to **Approved** "
+                     f". CD deploys it to `{cfg.get('pipeline', {}).get('preprod_env', 'staging')}`. Please test it there, then move this card to **Approved** "
                      "(or **Refined** with a comment if something is wrong).", dry)
         r["action"] = "merged into develop -> Ready for Human Review"
         return r
@@ -993,15 +1067,33 @@ def sync_releases(cfg: dict, cpath: pathlib.Path, dry: bool) -> list[dict]:
     for sprint, rel in (cfg.get("releases") or {}).items():
         if rel.get("state") in ("done", "closed"):
             continue
-        prs = [gh_json("pr", "view", p["url"], "--json", "state,mergeCommit,url") for p in rel["prs"]]
+        fields = "state,mergeCommit,url,headRefOid,isDraft,mergeable,statusCheckRollup"
+        prs = [gh_json("pr", "view", p["url"], "--json", fields) for p in rel["prs"]]
         r = {"release": sprint, "prs": [p["url"] for p in prs]}
         if any(p["state"] == "CLOSED" for p in prs):
             rel["state"] = "closed"
             r["action"] = "release PR closed without merge; tickets stay Approved"
         elif any(p["state"] == "OPEN" for p in prs):
-            r["action"] = "waiting: PO merge of the release PR(s)"
+            open_ = [p for p in prs if p["state"] == "OPEN"]
+            if not delivery(cfg, "auto_merge_main", False):
+                r["action"] = "waiting: manual merge of the release PR(s)"
+            elif any(checks_state(p, True) == "failed" or p.get("mergeable") == "CONFLICTING" for p in open_):
+                r["action"] = "release PR blocked: CI failed or conflict; Claude fixes the release branch"
+            elif any(checks_state(p, False) == "pending" for p in open_):
+                r["action"] = "waiting: CI on the release PR"
+            else:
+                verdicts = [review_verdict(p["url"], p["headRefOid"]) for p in open_]
+                if any(v == "changes" for v in verdicts):
+                    r["action"] = "release PR: reviewer subagent asked for changes"
+                elif any(v != "approve" for v in verdicts):
+                    r["action"] = "waiting: reviewer subagent review of the release PR(s)"
+                else:
+                    for p in open_:
+                        if not dry:  # merge commit, and never delete develop
+                            merge_pr(cfg, p["url"], "merge", delete_branch=False)
+                    r["action"] = "release PR(s) merged; production CD starts"
         else:
-            states = [cd_state(rp["repo"], (p.get("mergeCommit") or {}).get("oid", "")) for rp, p in zip(rel["prs"], prs)]
+            states = [cd_state(cfg, rp["repo"], (p.get("mergeCommit") or {}).get("oid", "")) for rp, p in zip(rel["prs"], prs)]
             if any(s == "pending" for s, _ in states):
                 r["action"] = "waiting: production CD running"
             elif any(s == "failed" for s, _ in states):
@@ -1145,8 +1237,9 @@ def cmd_release(a) -> None:
                 f"**Shipping (Approved):**\n{lines([k for k in keep if k[2]] + reapply)}\n\n"
                 f"**Not shipped, reverted on this branch (not Approved yet, stays on develop):**\n{lines(hold)}\n\n"
                 f"**Other commits:**\n{lines([k for k in keep if not k[2]])}\n\n"
-                "Merge with **Create a merge commit**. After the merge, the runner watches CD on `main` and moves "
-                "the shipped tickets to Done when it passes.\n\nRollback: revert this merge commit on `main`.")
+                "Merged with a merge commit (never squash) after an independent review. After the merge, the runner "
+                "watches CD on `main` and moves the shipped tickets to Done when it passes.\n\n"
+                "Rollback: revert this merge commit on `main`.")
         url = gh("pr", "create", "-R", name, "--base", base, "--head", head, "--title", f"release: {sprint}",
                  "--body", body)
         rel_prs.append({"repo": name, "url": url})
@@ -1157,7 +1250,7 @@ def cmd_release(a) -> None:
                         "created": today().isoformat()}
     save_config(cfg, cpath)
     out["release_prs"] = rel_prs
-    out["action"] = "release PRs opened; the PO merges them"
+    out["action"] = "release PRs opened; next: reviewer subagent review, then merge"
     emit(out)
 
 
@@ -1304,6 +1397,8 @@ def main() -> None:
     p = sub.add_parser("sync"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_sync)
     p = sub.add_parser("release"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_release)
     p = sub.add_parser("sprint-next"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_sprint_next)
+    p = sub.add_parser("review-record"); p.add_argument("pr"); p.add_argument("--verdict", required=True, choices=["approve", "changes"])
+    p.add_argument("--summary-file"); p.set_defaults(fn=cmd_review_record)
     p = sub.add_parser("status-update"); p.add_argument("--body", required=True)
     p.add_argument("--status", default="ON_TRACK", choices=["ON_TRACK", "AT_RISK", "OFF_TRACK", "COMPLETE", "INACTIVE"]); p.set_defaults(fn=cmd_status_update)
     p = sub.add_parser("scheduler"); p.add_argument("action", choices=["install", "uninstall", "status"]); p.set_defaults(fn=cmd_scheduler)

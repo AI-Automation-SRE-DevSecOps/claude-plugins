@@ -7,10 +7,11 @@ Run today's delivery session. Load the `scrum-autopilot` skill first; AP = `pyth
 
 ## 0. Housekeeping (every session)
 1. `AP sync`:
-   - *In QC* tickets whose PRs are green are merged into `develop` and move to *Ready for Human Review* (the PO tests them on staging).
+   - *In QC* tickets whose PRs are green are merged into `develop` and move to *Ready for Human Review* (the PO tests them on the pre-production environment).
    - CI failures, merge conflicts and change requests move tickets back to *In Progress* with `ci-failed`, `merge-conflict` or `human-changes`.
    - Merged hotfixes and release PRs move their tickets to *Done* once CD on `main` passes.
-2. `AP release`. On the sprint's last day it opens the `develop -> main` release PRs with only the *Approved* tickets. On other days it reports "not due" and does nothing. When it opens PRs, comment on each shipped ticket with the release PR link.
+2. `AP release`. On the sprint's last day it opens the `develop -> main` release PRs with only the *Approved* tickets. On other days it reports "not due" and does nothing. When it opens PRs, comment on each shipped ticket with the release PR link, and run the **independent review** (step 2.7) on each release PR. If `sync` reports a release PR blocked by CI or a conflict, fix the `release/sprint-N` branch first.
+   - On later runs, a release PR from `releases` in the config that `sync` reports as waiting for review gets the same review.
 3. `AP triage --urgent-only`. For each result, triage it as in `/scrum-autopilot:sprint-start` step 2 and set it with `--status "Ready for Dev" --priority P0 --sprint current`. Comment "Pulled into <sprint> as urgent".
 4. *In Design* tickets whose design PR is merged: set *Ready for Dev* and remove `needs-design-review`.
 5. **Refined + High/Urgent** (labels `priority/urgent`, `priority/high`, `urgent`, `critical`, `high`, `p0`, `blocker`, `hotfix`):
@@ -37,9 +38,12 @@ If nothing is left, report "sprint backlog empty" and stop. Never pull from Inbo
 4. **Deliver** with the engine from config: `sdlc` -> `/sdlc-team:deliver` with the skill's overrides; `builtin` -> the skill's builtin flow. Refinement uses the approved design and the spec anchor.
 5. **PR early, as a draft:** push the branch and open the PR as a **draft** (`gh pr create --draft`) into `develop` (hotfix: into `main`). Body from the repo's PR template: summary, `Refs <tracker>#<n>` (never `Closes`), and test evidence once you have it. Set *In QC*.
 6. **QC:** every AC needs evidence, and the verify commands from each repo's `AGENTS.md` must pass. Review your own diff against the AC and the Definition of Done (correctness, security, error handling) and fix what you find. After 3 failed rounds, label `blocked` with the defect summary and keep the PR a draft.
-7. **Ready:** when QC passes, `gh pr ready <pr>` and comment on the issue: PR links, what was built and what was tested. `AP sync` merges it into `develop` once CI is green. For a hotfix, the PO merges the `main` PR.
-8. **Hotfix backport:** after the hotfix PR is ready, cherry-pick its commits onto `fix/<issue#>-backport` from `origin/develop` and open a ready PR into `develop` (`Refs` the same issue). `AP sync` merges the backport when green. The ticket moves to *Done* after the PO merges the hotfix and CD on `main` passes. Never merge `main` into `develop`.
-9. **Fixing a PR** (`ci-failed`, `merge-conflict`, `human-changes`): push the fix to the same branch, remove the label, set *In QC* again.
+7. **Review and ready:** when QC passes, run the independent review below. If the verdict is `changes`, fix the blocking items, push, and review again (3 rounds at most, then `blocked`). On `approve`: `gh pr ready <pr>` and comment on the issue with the PR links, what was built, what was tested, and the review summary. `AP sync` merges it once CI is green: into `develop`, or into `main` for a hotfix when `delivery.auto_merge_main` is on.
+
+   **Independent review** (every PR that merges without a human, including release and hotfix PRs): spawn a **fresh subagent** with the Agent tool. Use `sdlc-team:architect` when installed, otherwise `general-purpose`. Give it the PR URL, the linked ticket and `${CLAUDE_PLUGIN_ROOT}/skills/scrum-autopilot/review-criteria.md`, and tell it to follow that file and return its verdict block. Save its summary (blocking items, nits) to a file, then run `AP review-record <pr> --verdict approve|changes --summary-file <file>`. `AP sync` merges only a PR whose current head commit has an `approve` verdict. A new push needs a new review.
+8. **Hotfix backport:** after the hotfix PR is reviewed and ready, cherry-pick its commits onto `fix/<issue#>-backport` from `origin/develop` and open a PR into `develop` (`Refs` the same issue). Review it too, then mark it ready. `AP sync` merges both when green and approved. The ticket moves to *Done* when CD on `main` passes. Never merge `main` into `develop`.
+9. **Fixing a PR** (`ci-failed`, `merge-conflict`, `human-changes`, `review-changes`): push the fix to the same branch, review again, remove the label, set *In QC* again.
+10. **`[Skip-CI]`:** never put it in a PR title for code changes. It is only for docs or config changes that CI can't test, and the reviewer checks that.
 
 ## 3. Keep going or stop cleanly
 Before taking another ticket, judge whether a whole ticket still fits in this session's remaining budget. If not, stop.
