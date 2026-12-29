@@ -67,7 +67,7 @@ jobs:
       - name: Upload to Google Play
         # develop -> internal track; main -> production, staged rollout (ANDROID_ROLLOUT, default 10%).
         # Secret: PLAY_SERVICE_ACCOUNT_JSON. Variable: ANDROID_PACKAGE_NAME.
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1 (pinned: it receives the Play key)
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # commit of tag v1; pinned because it receives the Play key
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: ${{ vars.ANDROID_PACKAGE_NAME }}
@@ -105,8 +105,12 @@ jobs:
         run: |
           mkdir -p ~/.appstoreconnect/private_keys
           printf '%s' "$PRIVATE_KEY" > ~/.appstoreconnect/private_keys/AuthKey_"$KEY_ID".p8
-          IPA=$(ls build/ios/ipa/*.ipa | head -1)
+          IPA=$(ls build/ios/ipa/*.ipa 2>/dev/null | head -1)
+          [ -n "$IPA" ] || { echo "::error::no .ipa in build/ios/ipa (check signing and ExportOptions.plist)"; exit 1; }
           xcrun altool --upload-app --type ios --file "$IPA" --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID"
+      - name: Remove the App Store Connect key
+        if: always()
+        run: rm -rf ~/.appstoreconnect/private_keys
       - name: Submit for App Store review (production only)
         if: github.ref_name != 'develop'
         # >>> REPLACE: e.g. `fastlane deliver --submit_for_review --skip_binary_upload`. Apple's review follows.

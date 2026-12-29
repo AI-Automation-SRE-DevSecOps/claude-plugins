@@ -27,7 +27,7 @@
   },
   "flutter": {
     "setup": "- uses: subosito/flutter-action@v2\n  with:\n    channel: stable\n    flutter-version: ${{ vars.FLUTTER_VERSION }}\n    cache: true\n- run: flutter pub get",
-    "lint": "# Blocking only for the Dart files this PR changes (existing code isn't held against it), report the rest.\nBASE=\"origin/${GITHUB_BASE_REF:-develop}\"\nCHANGED=$(git diff --name-only --diff-filter=ACMR \"$BASE\"...HEAD -- '*.dart' | tr '\\n' ' ')\nif [ -n \"$CHANGED\" ]; then dart format --output=none --set-exit-if-changed $CHANGED && flutter analyze --no-pub $CHANGED; fi\ndart format --output=none lib test > /dev/null || true\nflutter analyze --no-pub > analyze.txt 2>&1 || echo \"::warning::existing analyzer findings in code this PR doesn't touch (see analyze.txt in the log)\"\ncat analyze.txt | tail -20",
+    "lint": "# Blocking for the Dart files this PR changes (existing code isn't held against it); report the rest.\nBASE=\"origin/${GITHUB_BASE_REF:-develop}\"\nCHANGED=()\nwhile IFS= read -r f; do CHANGED+=(\"$f\"); done < <(git diff --name-only --diff-filter=ACMR \"$BASE\"...HEAD -- '*.dart')\nif [ \"${#CHANGED[@]}\" -gt 0 ]; then\n  dart format --output=none --set-exit-if-changed \"${CHANGED[@]}\"\n  flutter analyze --no-pub \"${CHANGED[@]}\"\nfi\nflutter analyze --no-pub > \"$RUNNER_TEMP/analyze.txt\" 2>&1 || echo \"::warning::analyzer findings in code this PR doesn't touch (report only)\"\ntail -20 \"$RUNNER_TEMP/analyze.txt\"",
     "test": "flutter test --coverage",
     "build": "flutter build apk --debug",
     "build_android_ci": "flutter build apk --debug",

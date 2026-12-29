@@ -76,7 +76,7 @@ jobs:
     # Runs after a skipped migrate, never after a failed or cancelled one, and only with a pushed image.
     if: >-
       !cancelled() && vars.ENABLE_DEPLOY == 'true' &&
-      needs.image.result == 'success' && needs.image.outputs.present == 'true' &&
+      needs.image.result == 'success' && (needs.image.outputs.present == 'true' || '{{IMAGE_ENABLED}}' != 'true') &&
       (needs.migrate.result == 'success' || needs.migrate.result == 'skipped')
     runs-on: ubuntu-latest
     environment: ${{ github.ref_name == 'develop' && '{{PREPROD_ENV}}' || 'production' }}

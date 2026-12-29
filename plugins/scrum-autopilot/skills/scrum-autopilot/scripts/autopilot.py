@@ -999,7 +999,11 @@ def cd_state(cfg: dict, repo_full: str, sha: str) -> tuple[str, str]:
     No run yet counts as pending while production CD is configured (GitHub registers the run a few seconds
     after the merge); without production CD it counts as success."""
     repo = repo_by_full(cfg, repo_full)
-    if repo and pipeline_kind(repo) == "library":
+    try:
+        kind = pipeline_kind(repo) if repo else "backend"
+    except Fail:
+        kind = "backend"  # a bad config value is reported by `pipeline`/`repos`; don't stop sync over it
+    if kind == "library":
         return "success", ""  # libraries ship by version tag; merging deploys nothing
     if not sha:
         return "pending", ""
