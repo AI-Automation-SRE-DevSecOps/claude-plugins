@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.1
+Fixes from the 0.4.0 review:
+- **`block` and `answered` commands.** `block` moves the card to *Blocked*, adds the label and posts the question with a marker. `answered` reports whether anyone commented after it. The runner resumes an *In Progress* + `blocked` card only when `answered` is true; otherwise it blocks it again. Before this, its own question could be taken as the PO's answer, including on cards blocked by older versions.
+- **Self-healing `set`.** `set --status <column>` adds a column the plugin defines but an older board lacks (e.g. *Blocked*), so existing installs can't fail and loop.
+- **Custom columns kept.** Updating the board keeps the PO's own columns' colours and descriptions.
+- **Smaller fixes:**
+  - the *Blocked* description is shorter;
+  - `review-changes` is in the pick rules, and a blocked *In QC* card isn't resumed;
+  - the stop list matches *Blocked*;
+  - `RETRO` is a fixed ticket code;
+  - ticket-code README updates go through one reused docs PR.
+
 ## 0.4.0
 - **Blocked column.** When Claude needs the PO, the card moves to *Blocked* (plus the `blocked` label and a comment with the exact question). The PO answers and drags it back to *In Progress*, and the next run resumes it first. Claude never picks from *Blocked*. Existing boards get the column with `AP board`, which keeps existing columns and card values.
 - **Ticket codes explained.** Codes like `[XP-01]` (epic code plus number) must be listed with their meaning in a **Ticket codes** table in the tracker repo's README. Backlog drafting writes it, and any new code adds a row. The plugin README explains the convention.
