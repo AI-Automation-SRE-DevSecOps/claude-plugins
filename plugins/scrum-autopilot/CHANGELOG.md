@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+- **`release`:** a ticket counts as hotfixed, so its develop commits are never reverted, only when it has a **merged `hotfix/*` PR into `main`**. The `hotfix` label is also an intake label anyone can set, so it no longer keeps unapproved code in a release.
+- **`release`:** a partly merged release is reported as blocked instead of failing every daily run. Closed release PRs' tickets drop out of the ship list immediately.
+- **Checks:** the newest run is chosen per workflow and check name, and a queued run (no start time yet) counts as the newest.
+
 ## 0.2.0
 The PO runs only `init-project` and `sprint-start`; the rest of the sprint is automatic.
 - **Auto-merge into develop:** ticket PRs open as drafts, QC runs, Claude marks them ready, and `sync` merges them into `develop` once CI is green. The card moves to *Ready for Human Review* for the PO to test on staging. CI failures, conflicts and change requests send it back to *In Progress* (`ci-failed`, `merge-conflict`, `human-changes`).

@@ -943,10 +943,13 @@ def checks_state(pr: dict, needs_checks: bool) -> str:
     if not rollup:
         return "pending" if needs_checks else "green"
     latest: dict[str, dict] = {}  # several runs of one check (e.g. cancel-in-progress): the newest counts
+    def when(c: dict) -> str:
+        t = c.get("startedAt") or c.get("completedAt") or ""
+        return "9999" if not t or t.startswith("0001-") else t  # queued: no start time yet, so the newest
+
     for c in rollup:
-        key = c.get("name") or c.get("context") or str(id(c))
-        when = c.get("startedAt") or c.get("completedAt") or ""
-        if key not in latest or when >= (latest[key].get("startedAt") or latest[key].get("completedAt") or ""):
+        key = f"{c.get('workflowName') or ''}/{c.get('name') or c.get('context') or id(c)}"
+        if key not in latest or when(c) >= when(latest[key]):
             latest[key] = c
     states = [(c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in latest.values()]
     if any(s in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for s in states):
@@ -1192,7 +1195,7 @@ def ticket_label(url: str) -> str:
 
 def plan_repo_release(cfg: dict, name: str, path: pathlib.Path, base: str, status: dict,
                       hotfix: set[str] | None = None) -> dict:
-    # Done tickets are in production; hotfix tickets have their fix on main already (maybe before Done).
+    # Done tickets are in production; hotfixed tickets (merged hotfix/* PR into main) have their fix there too.
     shippable = lambda u: status.get(u) in SHIPPABLE or u in (hotfix or set())
     plan = {"keep": [], "hold": [], "reapply": [], "unmapped": [], "ship": set(), "hold_tickets": set(),
             "snapshot": run(["git", "rev-parse", "origin/develop"], cwd=str(path))}
@@ -1250,13 +1253,20 @@ def cmd_release(a) -> None:
     if rel and (rel.get("state") in ("done", "cd-failed") or any(
             (gh_json("pr", "view", p["url"], "--json", "state") or {}).get("state") == "MERGED" for p in rel["prs"])):
         # Re-planning now would count tickets approved since as shipped although no release PR carries them.
-        raise Fail(f"{sprint}'s release is already (partly) merged; approved work since then ships next sprint")
+        emit({"sprint": sprint, "action": "blocked: this sprint's release is already (partly) merged; work approved "
+              "since then ships with the next sprint's release", "release": rel})
+        return
     if today() < end and not a.force:
         emit({"sprint": sprint, "action": f"not due: the release runs on the sprint's last day ({end})"})
         return
     items = board_items(cfg)
     status = {i["url"]: i["status"] for i in items}
-    hotfix = {i["url"] for i in items if "hotfix" in (i.get("labels") or [])}
+    # A ticket counts as hotfixed only with evidence: a merged hotfix/* PR of it into main/master. Its fix is in
+    # production already, so its develop commits (the backport) must never be reverted. The `hotfix` label alone
+    # isn't enough: it is also an intake label anyone can set.
+    hotfix = {u for u in status if any(p["state"] == "MERGED" and p["baseRefName"] in ("main", "master")
+                                       and (p.get("headRefName") or "").startswith("hotfix/")
+                                       for p in linked_prs(cfg, u))} if status else set()
     num = re.sub(r"\D", "", sprint) or sprint
     head = f"release/sprint-{num}"
     out = {"sprint": sprint, "repos": [], "ship": set(), "hold": set()}
@@ -1299,6 +1309,7 @@ def cmd_release(a) -> None:
     rel.update({"hold": out["hold"], "state": "partial"})
     rel["prs"] = [p for p in rel["prs"]
                   if (gh_json("pr", "view", p["url"], "--json", "state") or {}).get("state") != "CLOSED"]
+    rel["ship"] = sorted({t for p in rel["prs"] for t in p.get("ship", [])})
     done = {p["repo"] for p in rel["prs"]}
     for name, path, base, pl in plans:
         if name in done or (not any(k[2] for k in pl["keep"]) and not pl["reapply"]):
