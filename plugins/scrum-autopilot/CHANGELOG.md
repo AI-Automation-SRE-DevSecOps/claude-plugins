@@ -17,6 +17,14 @@ The PO runs only `init-project` and `sprint-start`; the rest of the sprint is au
 - **Pipeline options at init (`pipeline`):** CI on PRs into develop, CD to a named pre-production environment, CI on PRs into main, CD to production. A PR title containing `[Skip-CI]` skips lint, test and image; the branch check always runs.
 - **CD wait:** a fresh merge waits for its CD run instead of counting "no run yet" as success.
 - **`protect`:** `develop` and `main` both require 1 review, which the owner bypasses.
+- **Hardening from the independent review:**
+  - Merges are pinned to the reviewed commit (`--match-head-commit`). `--admin` is used only when a review rule blocks the merge.
+  - Only verdicts posted by the runner's own account count.
+  - Release PRs are never treated as a ticket's PRs, and their body lists tickets in a form that doesn't link to them.
+  - `release` maps each commit to its PR through GitHub's commit-to-PR API (squash, merge or rebase merges; no PR-list limit). A commit with no PR into `develop` blocks the release instead of shipping. A merge commit is reverted with `-m 1`. *Done* tickets (hotfix backports) ship instead of being reverted. The release is always a `release/sprint-N` snapshot, so later merges into `develop` can't join it. State is saved per repo and an open release PR is reused, so a failed run can be re-run.
+  - `sprint-next` reads the board when the config has no started sprint (upgrades from 0.1.x) and refuses to overlap a sprint that started today.
+  - `sync` keeps going when one ticket fails.
+  - CI re-runs on PR title edits, so `[Skip-CI]` can't leave stale green checks.
 
 ## 0.1.5
 - `repos` turns GitHub's "automatically delete head branches" **off** for repos with `develop` (it was turned on). With it on, merging a `develop -> main` release PR deleted `develop`. Docs-only repos keep it on.

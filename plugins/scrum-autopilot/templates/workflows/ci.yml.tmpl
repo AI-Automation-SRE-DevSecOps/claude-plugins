@@ -5,6 +5,8 @@ name: CI
 
 on:
   pull_request:
+    # `edited` re-runs CI when the title changes, so adding or removing [Skip-CI] takes effect at once.
+    types: [opened, synchronize, reopened, edited]
     branches: [develop, main, master]
 
 concurrency:

@@ -848,26 +848,41 @@ def delivery(cfg: dict, key: str, default):
     return d.get(key, default)
 
 
+_LOGIN: list[str] = []
+
+
+def my_login() -> str:
+    if not _LOGIN:
+        _LOGIN.append(gh("api", "user", "--jq", ".login"))
+    return _LOGIN[0]
+
+
 def review_verdict(pr_url: str, head_sha: str) -> str | None:
-    """The reviewer subagent's verdict for the PR's current head commit: approve | changes | None (not reviewed)."""
-    bodies = gh_json("pr", "view", pr_url, "--json", "comments", "--jq", "[.comments[].body]") or []
-    for b in reversed(bodies):
-        m = REVIEW_TAG.search(b)
-        if m and m.group(2) == head_sha:
+    """The reviewer subagent's verdict for the PR's current head commit: approve | changes | None (not reviewed).
+    Only comments posted by this account (`review-record`) count, so nobody else can forge an approval."""
+    comments = gh_json("pr", "view", pr_url, "--json", "comments",
+                       "--jq", "[.comments[] | {author: .author.login, body}]") or []
+    me = my_login()
+    for c in reversed(comments):
+        m = REVIEW_TAG.search(c["body"] or "")
+        if c["author"] == me and m and m.group(2) == head_sha:
             return m.group(1)
     return None
 
 
-def merge_pr(cfg: dict, url: str, method: str, delete_branch: bool) -> None:
-    """Merge as the owner. With a ruleset requiring a review, the owner's bypass needs --admin."""
-    args = ["pr", "merge", url, f"--{method}"] + (["--delete-branch"] if delete_branch else [])
-    out = run(["gh", *args], check=False)
-    p = gh_json("pr", "view", url, "--json", "state")
-    if p and p["state"] != "MERGED":
-        if cfg.get("protection", {}).get("reviewer_mode", "admin-bypass") == "admin-bypass":
-            gh(*args, "--admin")
-        else:
-            raise Fail(f"merge of {url} failed: {out}")
+def merge_pr(cfg: dict, url: str, method: str, delete_branch: bool, head_sha: str) -> None:
+    """Merge as the owner, only if the PR head is still the reviewed and checked commit (--match-head-commit).
+    When the only obstacle is a ruleset's review requirement, the owner's bypass (--admin) is used."""
+    args = ["pr", "merge", url, f"--{method}", "--match-head-commit", head_sha] + (["--delete-branch"] if delete_branch else [])
+    p = subprocess.run(["gh", *args], capture_output=True, text=True)
+    if p.returncode == 0:
+        return
+    err = (p.stderr + p.stdout).lower()
+    review_rule = "review" in err or "approv" in err
+    if review_rule and cfg.get("protection", {}).get("reviewer_mode", "admin-bypass") == "admin-bypass":
+        gh(*args, "--admin")
+        return
+    raise Fail(f"merge of {url} failed: {(p.stderr or p.stdout).strip()}")
 
 
 def cmd_review_record(a) -> None:
@@ -892,11 +907,16 @@ def ticket_refs(cfg: dict, text: str, repo_full: str) -> set[str]:
     refs = {f"https://github.com/{trk}/issues/{n}" for n in re.findall(rf"{re.escape(trk)}#(\d+)\b", text, re.I)}
     refs |= set(re.findall(rf"https://github\.com/{re.escape(trk)}/issues/\d+", text))
     if repo_full == trk:
-        refs |= {f"https://github.com/{trk}/issues/{n}" for n in re.findall(r"(?<![\w/])#(\d+)\b", text)}
+        refs |= {f"https://github.com/{trk}/issues/{n}" for n in re.findall(r"(?<![\w/(])#(\d+)\b(?!\))", text)}
     return refs
 
 
 _PR_CACHE: dict[str, list[dict]] = {}
+
+
+def is_release_pr(pr: dict) -> bool:
+    return pr.get("baseRefName") in ("main", "master") and (
+        pr.get("headRefName") == "develop" or (pr.get("headRefName") or "").startswith("release/"))
 
 
 def repo_prs(name: str) -> list[dict]:
@@ -910,6 +930,8 @@ def linked_prs(cfg: dict, issue_url: str) -> list[dict]:
     for repo in cfg["repos"]:
         name = full(cfg, repo["name"])
         for pr in repo_prs(name):
+            if is_release_pr(pr):
+                continue
             if issue_url in ticket_refs(cfg, f"{pr.get('title') or ''}\n{pr.get('body') or ''}", name):
                 prs.append({**pr, "repo": name})
     return prs
@@ -1003,7 +1025,9 @@ def sync_ticket(cfg: dict, it: dict, dry: bool) -> dict | None:
         def auto(p):
             if docs_only(repo_by_full(cfg, p["repo"]) or {}):
                 return False
-            return auto_merge if p["baseRefName"] == "develop" else auto_main
+            if p["baseRefName"] == "develop":
+                return auto_merge
+            return auto_main and p["baseRefName"] in ("main", "master")
         mergeable = [p for p in open_prs if auto(p)]
         for p in mergeable:
             verdict = review_verdict(p["url"], p.get("headRefOid", ""))
@@ -1014,7 +1038,7 @@ def sync_ticket(cfg: dict, it: dict, dry: bool) -> dict | None:
                 return r
         for p in mergeable:
             if not dry:
-                merge_pr(cfg, p["url"], method, delete_branch=True)
+                merge_pr(cfg, p["url"], method, delete_branch=True, head_sha=p["headRefOid"])
             p["state"] = "MERGED"
         if mergeable:
             r["merged"] = [p["url"] for p in mergeable]
@@ -1079,7 +1103,7 @@ def sync_releases(cfg: dict, cpath: pathlib.Path, dry: bool) -> list[dict]:
                 r["action"] = "waiting: manual merge of the release PR(s)"
             elif any(checks_state(p, True) == "failed" or p.get("mergeable") == "CONFLICTING" for p in open_):
                 r["action"] = "release PR blocked: CI failed or conflict; Claude fixes the release branch"
-            elif any(checks_state(p, False) == "pending" for p in open_):
+            elif any(checks_state(p, cfg.get("pipeline", {}).get("pr_main_ci", True)) == "pending" for p in open_):
                 r["action"] = "waiting: CI on the release PR"
             else:
                 verdicts = [review_verdict(p["url"], p["headRefOid"]) for p in open_]
@@ -1090,7 +1114,7 @@ def sync_releases(cfg: dict, cpath: pathlib.Path, dry: bool) -> list[dict]:
                 else:
                     for p in open_:
                         if not dry:  # merge commit, and never delete develop
-                            merge_pr(cfg, p["url"], "merge", delete_branch=False)
+                            merge_pr(cfg, p["url"], "merge", delete_branch=False, head_sha=p["headRefOid"])
                     r["action"] = "release PR(s) merged; production CD starts"
         else:
             states = [cd_state(cfg, rp["repo"], (p.get("mergeCommit") or {}).get("oid", "")) for rp, p in zip(rel["prs"], prs)]
@@ -1121,14 +1145,84 @@ def cmd_sync(a) -> None:
     report = []
     for it in board_items(cfg):
         if it["type"] == "Issue" and it["status"] in ("In QC", "Ready for Human Review"):
-            r = sync_ticket(cfg, it, a.dry_run)
+            try:
+                r = sync_ticket(cfg, it, a.dry_run)
+            except Fail as e:  # one broken ticket must not stop the run
+                r = {"issue": it["url"], "title": it["title"], "action": f"error: {e}"}
             if r:
                 report.append(r)
-    emit({"tickets": report, "releases": sync_releases(cfg, cpath, a.dry_run)})
+    try:
+        rels = sync_releases(cfg, cpath, a.dry_run)
+    except Fail as e:
+        rels = [{"action": f"error: {e}"}]
+    emit({"tickets": report, "releases": rels})
+
+
+SHIPPABLE = ("Approved", "Done")  # Done: already in production (e.g. a hotfix whose backport is on develop)
+
+
+def commit_tickets(cfg: dict, name: str, sha: str) -> set[str] | None:
+    """Tickets of the PR that brought a commit into develop (squash, merge or rebase merge).
+    None when no PR into develop is associated with the commit: the release can't classify it."""
+    out = gh("api", f"repos/{name}/commits/{sha}/pulls",
+             "--jq", "[.[] | {title, body, base: .base.ref, head: .head.ref}]", check=False)
+    try:
+        prs = [p for p in (json.loads(out) if out else []) if p["base"] == "develop"]
+    except ValueError:
+        prs = []
+    if not prs:
+        return None
+    refs: set[str] = set()
+    for p in prs:
+        refs |= ticket_refs(cfg, f"{p['title'] or ''}\n{p['body'] or ''}", name)
+    return refs
+
+
+def ticket_label(url: str) -> str:
+    """A ticket as text that ticket_refs doesn't match, so a release PR never links to the tickets it lists."""
+    m = re.search(r"github\.com/([^/]+/[^/]+)/issues/(\d+)", url)
+    return f"{m.group(1)} issue {m.group(2)}" if m else url
+
+
+def plan_repo_release(cfg: dict, name: str, path: pathlib.Path, base: str, status: dict) -> dict:
+    shippable = lambda u: status.get(u) in SHIPPABLE
+    plan = {"keep": [], "hold": [], "reapply": [], "unmapped": [], "ship": set(), "hold_tickets": set(),
+            "snapshot": run(["git", "rev-parse", "origin/develop"], cwd=str(path))}
+    log = run(["git", "log", "--reverse", "--first-parent", "--format=%H%x09%P%x09%s",
+               f"origin/{base}..{plan['snapshot']}"], cwd=str(path))
+    for line in filter(None, log.splitlines()):
+        sha, parents, subject = line.split("\t", 2)
+        tickets = commit_tickets(cfg, name, sha)
+        entry = (sha, subject, sorted(tickets or []), len(parents.split()) > 1)
+        if tickets is None:
+            plan["unmapped"].append(entry)
+        elif tickets and not all(shippable(t) for t in tickets):
+            plan["hold"].append(entry)
+            plan["hold_tickets"] |= {t for t in tickets if not shippable(t)}
+        else:
+            plan["keep"].append(entry)
+            plan["ship"] |= {t for t in tickets if status.get(t) == "Approved"}
+    # Commits an earlier release reverted on main whose tickets are Approved now: re-apply them.
+    reverts = run(["git", "log", f"origin/{base}", "--format=%H%x1f%B%x1e", "--grep=This reverts commit"], cwd=str(path))
+    reverted_again = set(re.findall(r"This reverts commit ([0-9a-f]{40})", reverts))
+    for chunk in filter(None, (c.strip() for c in reverts.split("\x1e"))):
+        rsha, body = chunk.split("\x1f", 1)
+        orig = re.search(r"This reverts commit ([0-9a-f]{40})", body)
+        if not orig or rsha in reverted_again:
+            continue
+        if "This reverts commit" in run(["git", "log", "-1", "--format=%B", orig.group(1)], cwd=str(path), check=False):
+            continue  # a re-apply (revert of a revert), not a held ticket
+        tickets = commit_tickets(cfg, name, orig.group(1)) or set()
+        if tickets and all(status.get(t) == "Approved" for t in tickets):
+            subj = run(["git", "log", "-1", "--format=%s", orig.group(1)], cwd=str(path), check=False)
+            plan["reapply"].append((rsha, subj, sorted(tickets), False))
+            plan["ship"] |= tickets
+    return plan
 
 
 def cmd_release(a) -> None:
-    """End-of-sprint release: a develop -> main PR per code repo with only Approved tickets."""
+    """End-of-sprint release: per code repo, a release/sprint-<n> snapshot of develop with only Approved tickets
+    (others reverted), as a PR into main. Re-runnable: finished repos and open PRs are reused."""
     cfg, cpath = load_config()
     ws = workspace(cpath)
     cur = current_iteration(cfg)
@@ -1136,14 +1230,16 @@ def cmd_release(a) -> None:
         raise Fail("No current sprint; run sprint-start first")
     sprint, end = cur["title"], iteration_end(cur)
     releases = cfg.setdefault("releases", {})
-    if sprint in releases and not a.force:
-        emit({"sprint": sprint, "action": "already released or in progress", "release": releases[sprint]})
+    rel = releases.get(sprint)
+    if rel and rel.get("state") != "partial" and not a.force:
+        emit({"sprint": sprint, "action": "already released or in progress", "release": rel})
         return
     if today() < end and not a.force:
         emit({"sprint": sprint, "action": f"not due: the release runs on the sprint's last day ({end})"})
         return
     status = {i["url"]: i["status"] for i in board_items(cfg)}
-    approved = lambda u: status.get(u) == "Approved"
+    num = re.sub(r"\D", "", sprint) or sprint
+    head = f"release/sprint-{num}"
     out = {"sprint": sprint, "repos": [], "ship": set(), "hold": set()}
     plans = []
     for repo in cfg["repos"]:
@@ -1155,46 +1251,22 @@ def cmd_release(a) -> None:
             out["repos"].append({"repo": name, "action": "no develop branch"})
             continue
         base = default_branch(name)
-        keep, hold, reapply = [], [], []
-        log = run(["git", "log", "--reverse", "--first-parent", "--format=%H%x09%P%x09%s",
-                   f"origin/{base}..origin/develop"], cwd=str(path))
-        for line in filter(None, log.splitlines()):
-            sha, parents, subject = line.split("\t", 2)
-            m = re.search(r"\(#(\d+)\)\s*$", subject)
-            tickets = set()
-            if len(parents.split()) == 1 and m:
-                pr = next((p for p in repo_prs(name) if p["number"] == int(m.group(1))), None)
-                if pr:
-                    tickets = ticket_refs(cfg, f"{pr.get('title') or ''}\n{pr.get('body') or ''}", name)
-            if tickets and not all(approved(t) for t in tickets):
-                hold.append((sha, subject, sorted(tickets)))
-                out["hold"] |= {t for t in tickets if not approved(t)}
-            else:
-                keep.append((sha, subject, sorted(tickets)))
-                out["ship"] |= {t for t in tickets if approved(t)}
-        # Commits reverted in an earlier release whose ticket is Approved now: re-apply them.
-        reverts = run(["git", "log", f"origin/{base}", "--format=%H%x1f%B%x1e", "--grep=This reverts commit"],
-                      cwd=str(path))
-        reverted_again = set(re.findall(r"This reverts commit ([0-9a-f]{40})", reverts))
-        for chunk in filter(None, (c.strip() for c in reverts.split("\x1e"))):
-            rsha, body = chunk.split("\x1f", 1)
-            orig = re.search(r"This reverts commit ([0-9a-f]{40})", body)
-            if not orig or rsha in reverted_again:
-                continue
-            subj = run(["git", "log", "-1", "--format=%s", orig.group(1)], cwd=str(path), check=False)
-            m = re.search(r"\(#(\d+)\)\s*$", subj)
-            pr = next((p for p in repo_prs(name) if m and p["number"] == int(m.group(1))), None)
-            tickets = ticket_refs(cfg, f"{pr.get('title') or ''}\n{pr.get('body') or ''}", name) if pr else set()
-            if tickets and all(approved(t) for t in tickets):
-                reapply.append((rsha, subj, sorted(tickets)))
-                out["ship"] |= tickets
-        shipping = [k for k in keep if k[2]] + reapply
-        plans.append((repo, name, path, base, keep, hold, reapply))
-        out["repos"].append({"repo": name, "ship": [f"{s[:7]} {t}" for s, t, _ in shipping],
-                             "no_ticket": [f"{s[:7]} {t}" for s, t, k in keep if not k],
-                             "revert": [f"{s[:7]} {t}" for s, t, _ in hold],
-                             "reapply": [f"{s[:7]} {t}" for s, t, _ in reapply]})
+        pl = plan_repo_release(cfg, name, path, base, status)
+        out["ship"] |= pl["ship"]
+        out["hold"] |= pl["hold_tickets"]
+        fmt = lambda xs: [f"{s[:7]} {t}" for s, t, _, _ in xs]
+        out["repos"].append({"repo": name, "ship": fmt([k for k in pl["keep"] if k[2]] + pl["reapply"]),
+                             "no_ticket": fmt([k for k in pl["keep"] if not k[2]]), "revert": fmt(pl["hold"]),
+                             "reapply": fmt(pl["reapply"]), "unmapped": fmt(pl["unmapped"])})
+        plans.append((name, path, base, pl))
     out["ship"], out["hold"] = sorted(out["ship"]), sorted(out["hold"])
+    unmapped = [r for r in out["repos"] if r.get("unmapped")]
+    if unmapped:
+        # Fail closed: a commit that can't be traced to a PR could be unapproved work.
+        out["action"] = ("blocked: commits on develop with no PR into develop (see `unmapped`). Check them, "
+                         "then revert them on develop or link them to a ticket.")
+        emit(out)
+        return
     if not out["ship"]:
         out["action"] = "nothing Approved to release"
         emit(out)
@@ -1203,53 +1275,58 @@ def cmd_release(a) -> None:
         out["action"] = "dry run"
         emit(out)
         return
-    rel_prs = []
-    num = re.sub(r"\D", "", sprint) or sprint
-    for repo, name, path, base, keep, hold, reapply in plans:
-        if not any(k[2] for k in keep) and not reapply:
-            continue  # nothing approved in this repo
-        head = "develop"
-        if hold or reapply:
-            head = f"release/sprint-{num}"
+    rel = releases.setdefault(sprint, {"prs": [], "ship": out["ship"], "hold": out["hold"], "state": "partial",
+                                       "created": today().isoformat()})
+    rel.update({"ship": out["ship"], "hold": out["hold"], "state": "partial"})
+    done = {p["repo"] for p in rel["prs"]}
+    for name, path, base, pl in plans:
+        if name in done or (not any(k[2] for k in pl["keep"]) and not pl["reapply"]):
+            continue
+        existing = gh("pr", "list", "-R", name, "--head", head, "--base", base, "--state", "open",
+                      "--json", "url", "--jq", ".[0].url", check=False)
+        if not existing:
             with tempfile.TemporaryDirectory() as tmp:
                 wt = pathlib.Path(tmp) / "wt"
-                run(["git", "worktree", "add", "-B", head, str(wt), "origin/develop"], cwd=str(path))
+                run(["git", "worktree", "add", "-B", head, str(wt), pl["snapshot"]], cwd=str(path))
                 try:
-                    # Bring main's own commits (earlier releases' reverts, hotfixes) into the release branch, so
-                    # re-applying a revert works and the PR into main merges cleanly. develop itself never gets them.
-                    if run(["git", "rev-list", "--count", f"origin/develop..origin/{base}"], cwd=str(wt)) != "0":
+                    # main's own commits (earlier releases' reverts, hotfixes) go into the release branch, so
+                    # re-applying a revert works and the PR merges cleanly. develop itself never gets them.
+                    if run(["git", "rev-list", "--count", f"HEAD..origin/{base}"], cwd=str(wt)) != "0":
                         if not ok(["git", "merge", "--no-edit", f"origin/{base}"], cwd=str(wt)):
                             run(["git", "merge", "--abort"], cwd=str(wt), check=False)
                             raise Fail(f"{name}: merging {base} into {head} conflicts; resolve by hand")
-                    for sha, subj, _ in reversed(hold):
-                        if not ok(["git", "revert", "--no-edit", sha], cwd=str(wt)):
+                    for sha, subj, _, is_merge in reversed(pl["hold"]):
+                        cmd = ["git", "revert", "--no-edit"] + (["-m", "1"] if is_merge else []) + [sha]
+                        if not ok(cmd, cwd=str(wt)):
                             run(["git", "revert", "--abort"], cwd=str(wt), check=False)
                             raise Fail(f"{name}: reverting {sha[:7]} ({subj}) conflicts; resolve by hand or approve it")
-                    for rsha, subj, _ in reapply:
+                    for rsha, subj, _, _ in pl["reapply"]:
                         if not ok(["git", "revert", "--no-edit", rsha], cwd=str(wt)):
                             run(["git", "revert", "--abort"], cwd=str(wt), check=False)
                             raise Fail(f"{name}: re-applying {subj} conflicts; resolve by hand")
-                    run(["git", "push", "--no-verify", "origin", f"HEAD:refs/heads/{head}"], cwd=str(wt))
+                    # The release branch belongs to the automation: replace a leftover from a failed attempt.
+                    run(["git", "push", "--no-verify", "--force", "origin", f"HEAD:refs/heads/{head}"], cwd=str(wt))
                 finally:
                     run(["git", "worktree", "remove", "--force", str(wt)], cwd=str(path), check=False)
-        lines = lambda xs: "\n".join(f"- {t} ({', '.join(k) or 'no ticket'})" for _, t, k in xs) or "- none"
-        body = (f"Release of **{sprint}** to production.\n\n"
-                f"**Shipping (Approved):**\n{lines([k for k in keep if k[2]] + reapply)}\n\n"
-                f"**Not shipped, reverted on this branch (not Approved yet, stays on develop):**\n{lines(hold)}\n\n"
-                f"**Other commits:**\n{lines([k for k in keep if not k[2]])}\n\n"
-                "Merged with a merge commit (never squash) after an independent review. After the merge, the runner "
-                "watches CD on `main` and moves the shipped tickets to Done when it passes.\n\n"
-                "Rollback: revert this merge commit on `main`.")
-        url = gh("pr", "create", "-R", name, "--base", base, "--head", head, "--title", f"release: {sprint}",
-                 "--body", body)
-        rel_prs.append({"repo": name, "url": url})
+            lines = lambda xs: "\n".join(f"- {t} ({', '.join(ticket_label(k) for k in ks) or 'no ticket'})"
+                                          for _, t, ks, _ in xs) or "- none"
+            body = (f"Release of **{sprint}** to production (snapshot of `develop` at `{pl['snapshot'][:7]}`).\n\n"
+                    f"**Shipping (Approved):**\n{lines([k for k in pl['keep'] if k[2]] + pl['reapply'])}\n\n"
+                    f"**Not shipped, reverted on this branch (not Approved yet, stays on develop):**\n{lines(pl['hold'])}\n\n"
+                    f"**Other commits:**\n{lines([k for k in pl['keep'] if not k[2]])}\n\n"
+                    "Merged with a merge commit (never squash) after an independent review. After the merge, the "
+                    "runner watches CD on `main` and moves the shipped tickets to Done when it passes.\n\n"
+                    "Rollback: revert this merge commit on `main`.")
+            existing = gh("pr", "create", "-R", name, "--base", base, "--head", head, "--title", f"release: {sprint}",
+                          "--body", body)
+        rel["prs"].append({"repo": name, "url": existing})
+        save_config(cfg, cpath)  # after every repo, so a failure in the next one loses nothing
+    rel["state"] = "open"
+    save_config(cfg, cpath)
     for u in out["hold"]:
         comment_once(u, f"held-{sprint}", f"Not in the {sprint} release: not Approved yet. It stays on `develop` and "
                      "ships in a later release once Approved.", False)
-    releases[sprint] = {"prs": rel_prs, "ship": out["ship"], "hold": out["hold"], "state": "open",
-                        "created": today().isoformat()}
-    save_config(cfg, cpath)
-    out["release_prs"] = rel_prs
+    out["release_prs"] = rel["prs"]
     out["action"] = "release PRs opened; next: reviewer subagent review, then merge"
     emit(out)
 
@@ -1263,12 +1340,26 @@ def cmd_sprint_next(a) -> None:
     sp = cfg.setdefault("sprint", {})
     weeks = int(sp.get("length_weeks", 2))
     length, t = weeks * 7, today()
-    last = int(sp.get("current") or 0)
-    if last and sp.get("current_start") == t.isoformat() and not a.force:
-        raise Fail(f"Sprint {last} already started today; use --force to start another")
-    n = last + 1
     its = all_iterations(cfg)
     num = lambda i: int(m.group(1)) if (m := re.fullmatch(r"Sprint (\d+)", i["title"])) else None
+    if sp.get("current"):
+        last = int(sp["current"])
+        if sp.get("current_start") == t.isoformat():
+            raise Fail(f"Sprint {last} already started today")
+    else:
+        # No sprint started by this tool yet (new, or upgraded from 0.1.x): read the board. The sprint that
+        # contains today counts as started if any card is in it; otherwise it is the one to start now.
+        last = 0
+        for i in its:
+            k, start = num(i), dt.date.fromisoformat(i["startDate"])
+            if k is None:
+                continue
+            if start + dt.timedelta(days=i["duration"]) <= t:
+                last = max(last, k)  # finished
+            elif start <= t:
+                used = any(x["sprint"] == i["title"] for x in board_items(cfg))
+                last = max(last, k if used else k - 1)
+    n = last + 1
     new = []
     for i in its:
         k, start = num(i), dt.date.fromisoformat(i["startDate"])
@@ -1276,7 +1367,9 @@ def cmd_sprint_next(a) -> None:
         if k is not None and k >= n:
             it["startDate"], it["duration"] = (t + dt.timedelta(days=length * (k - n))).isoformat(), length
         elif start + dt.timedelta(days=i["duration"]) > t:  # an earlier sprint still running: end it yesterday
-            it["duration"] = max(1, (t - start).days)
+            if start >= t:
+                raise Fail(f"{i['title']} starts today or later; it can't end before Sprint {n} starts today")
+            it["duration"] = (t - start).days
         new.append(it)
     have = {num(i) for i in new}
     for k in range(n, n + 3):
@@ -1396,7 +1489,7 @@ def main() -> None:
     p = sub.add_parser("triage"); p.add_argument("--urgent-only", action="store_true"); p.set_defaults(fn=cmd_triage)
     p = sub.add_parser("sync"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_sync)
     p = sub.add_parser("release"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_release)
-    p = sub.add_parser("sprint-next"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_sprint_next)
+    p = sub.add_parser("sprint-next"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_sprint_next)
     p = sub.add_parser("review-record"); p.add_argument("pr"); p.add_argument("--verdict", required=True, choices=["approve", "changes"])
     p.add_argument("--summary-file"); p.set_defaults(fn=cmd_review_record)
     p = sub.add_parser("status-update"); p.add_argument("--body", required=True)
