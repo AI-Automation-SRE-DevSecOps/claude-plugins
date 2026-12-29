@@ -26,7 +26,7 @@ Take the first of these that exists:
 3. *In Progress* or *In QC* with a hand-off comment: resume it. With the sdlc engine, find its run with `/sdlc-team:status`.
 4. `AP items --status "Ready for Dev" --current-sprint`: the first item labelled `hotfix`, then the first whose "Depends on" tickets are all *Done*, *Approved* or *Ready for Human Review* and that isn't labelled `blocked`.
 
-Never pick a ticket labelled `po-action`: it is the PO's to do. A ticket whose "Depends on" includes an open `[PRE-NN]` ticket is not pickable. If nothing is left, report "sprint backlog empty" and stop. Never pull from Inbox.
+Never pick a ticket labelled `po-action`: it is the PO's to do. A `po-action` dependency counts as met only when its issue is closed (`gh issue view <n> --json state`); until then the ticket isn't pickable. If nothing is left, report "sprint backlog empty" and stop. Never pull from Inbox.
 
 ## 2. Work the ticket
 1. **Claim:** `AP set <issue> --status "In Progress"`, assign it to the authenticated user, and post a short stand-up comment: what, and the plan in one line. For a Refined ticket, the PO's latest comment is the requirement.
