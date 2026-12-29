@@ -58,6 +58,13 @@ Inbox / Refined -> (In Design) -> Ready for Dev -> In Progress -> In QC -> Ready
 - **Done**: released to production and CD on `main` passed (`sync` closes the issue). If the PO finds a problem in production, they drag it to Refined.
 - Docs-only tickets (all PRs in `docs_only` repos) go to **Done** as soon as the PO merges them.
 
+## Prerequisites (PO actions)
+Some work can't start until the PO has done something only they can do: create an account (Apple Developer, Google Play, hosting, email, Sentry, Firebase...), pay for a service, create keys or secrets, own a domain, sign an agreement, approve a licence or legal text, or make a product decision.
+- For every candidate ticket, ask: does it need an account, credential, paid service, domain, store record, legal text or decision that doesn't exist yet? Check the repos' secrets and variables (`gh secret list`, `gh variable list`) and the existing `[PRE-NN]` tickets.
+- For each missing one, create **one** tracker issue per provider, titled `[PRE-NN] <what>`, labelled `po-action`, `type/chore`, `component/infra` and assigned to the PO. Its body has Why, a step checklist with the exact `! gh secret set ...` commands (the PO sets secrets, never in chat), and Blocks. Place it with `AP set <url> --status Inbox --priority <P0 if it blocks this sprint>`.
+- Add it to the **Depends on** line of every ticket it blocks, so the runner skips those until the PO closes it.
+- In the sprint plan, list the PRE tickets the PO should do first, and don't select a ticket whose prerequisites are open unless the PO commits to doing them in time.
+
 ## Design gate (UI tickets)
 
 Before refining a UI ticket, look for its design: links in the issue, and the tracker repo's `design/` folder. If an approved design covers the ticket, refinement uses it for layout, states and copy. If not:

@@ -21,6 +21,12 @@ Start the next sprint. Load the `scrum-autopilot` skill first; AP = `python3 ${C
 8. Duplicates: comment the link to the existing ticket and list them for the PO to close.
 
 ## 3. Plan the sprint
+0. **Prerequisites first.** Some work can't start until the PO has done something only they can do: create an account (Apple Developer, Google Play, hosting, email, Sentry, Firebase...), pay for a service, create keys or secrets, own a domain, sign an agreement, approve a licence or legal text, or make a product decision.
+- For every candidate ticket, ask: does it need an account, credential, paid service, domain, store record, legal text or decision that doesn't exist yet? Check the repos' secrets and variables (`gh secret list`, `gh variable list`) and the existing `[PRE-NN]` tickets.
+- For each missing one, create **one** tracker issue per provider, titled `[PRE-NN] <what>`, labelled `po-action`, `type/chore`, `component/infra` and assigned to the PO. Its body has Why, a step checklist with the exact `! gh secret set ...` commands (the PO sets secrets, never in chat), and Blocks. Place it with `AP set <url> --status Inbox --priority <P0 if it blocks this sprint>`.
+- Add it to the **Depends on** line of every ticket it blocks, so the runner skips those until the PO closes it.
+- In the sprint plan, list the PRE tickets the PO should do first, and don't select a ticket whose prerequisites are open unless the PO commits to doing them in time.
+
 1. Read the board: `AP items`. For each candidate, read its "Depends on #n" list from the issue body.
 2. Candidates, in this order:
    1. **Refined**: tickets the PO sent back after testing. Read the PO's comment; it is the new requirement.

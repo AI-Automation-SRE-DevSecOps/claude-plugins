@@ -80,6 +80,7 @@ BASE_LABELS = {
     "cd-failed": ("B60205", "Deployment failed after merge"),
     "hotfix": ("B60205", "Fixed on main as a hotfix in the current sprint"),
     "review-changes": ("D93F0B", "The reviewer subagent asked for changes on the PR"),
+    "po-action": ("0052CC", "PO-only prerequisite (account, key, paid service, decision); blocks dependent tickets"),
 }
 
 
