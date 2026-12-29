@@ -1,0 +1,21 @@
+  check-source-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate source branch name
+        # Branch names reach the shell through env, never inline ${{ }} (script injection).
+        env:
+          SOURCE: ${{ github.head_ref }}
+          TARGET: ${{ github.base_ref }}
+        run: |
+          echo "PR: $SOURCE -> $TARGET"
+          if [[ "$TARGET" == "develop" ]]; then
+            case "$SOURCE" in
+              main|master|feature/*|bugfix/*|fix/*|chore/*|refactor/*|docs/*|test/*|perf/*) echo "allowed";;
+              *) echo "::error::'$SOURCE' may not merge into develop. Use feature/ bugfix/ fix/ chore/ refactor/ docs/ test/ perf/."; exit 1;;
+            esac
+          elif [[ "$TARGET" == "main" || "$TARGET" == "master" ]]; then
+            case "$SOURCE" in
+              develop|release/*|hotfix/*) echo "allowed";;
+              *) echo "::error::Only develop, release/* or hotfix/* may merge into $TARGET."; exit 1;;
+            esac
+          fi

@@ -1,0 +1,18 @@
+  # Static analysis. Free for public repos; private repos need GitHub Advanced Security.
+  # Enable with the repository variable ENABLE_CODEQL = 'true'.
+  codeql:
+    needs: check-source-branch
+    if: >-
+      vars.ENABLE_CODEQL == 'true' && {{CI_GATE}} &&
+      !contains(github.event.pull_request.title, '[Skip-CI]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: {{CODEQL_LANG}}
+      - uses: github/codeql-action/autobuild@v3
+      - uses: github/codeql-action/analyze@v3
