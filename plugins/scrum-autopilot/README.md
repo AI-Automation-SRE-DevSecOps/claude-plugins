@@ -63,9 +63,9 @@ It asks questions, shows a preview before every change on GitHub, and is safe to
 ## 3. The sprint
 
 ```
-Inbox / Refined → Ready for Dev → In Progress → In QC → Ready for Human Review → Approved → Done
-   (backlog)       sprint-start      runner       runner    merged to develop:      you drag    released,
-                   + your OK                                 you test on staging     after test  CD passed
+Inbox / Refined → Ready for Dev → In Progress ⇄ Blocked → In QC → Ready for Human Review → Approved → Done
+   (backlog)       sprint-start      runner       you answer,   runner    merged to develop:      you drag    released,
+                   + your OK                      drag back                you test on staging     after test  CD passed
 ```
 
 | # | Who | What happens |
@@ -79,7 +79,7 @@ Inbox / Refined → Ready for Dev → In Progress → In QC → Ready for Human 
 | 7 | **You** | Test production. Problem → drag the ticket to **Refined** with a comment. It's planned next sprint. If it's labelled `priority/high` or `priority/urgent`, the runner fixes it **now** as a hotfix: a reviewed PR into `main`, plus a backport into `develop`. |
 
 Other rules:
-- **Blocked:** when the runner needs a decision, it labels the ticket `blocked` and asks in a comment.
+- **Blocked:** when the runner needs you (a question, a decision, a missing secret or access), it moves the card to the **Blocked** column and asks in a comment. Answer in a comment and drag the card back to **In Progress**; the next run picks it up first.
 - **CI failure, conflict or review changes:** the card goes back to *In Progress* with `ci-failed`, `merge-conflict` or `review-changes`, and the runner fixes it first.
 - **UI tickets** first get a design spec PR (**In Design**); building starts when you merge it.
 - **Docs-only tickets** are Done when you merge their PR.
@@ -100,7 +100,7 @@ The runner never pushes to `main` or `develop`. It merges only through `autopilo
 | Your testing | Drag to **Refined** with a comment |
 | You | Open an issue with the *User story* template; add `priority/urgent` to pull it in now |
 
-Ticket title format is `[<EPIC>-<NN>] <what>`. Each ticket has a user story, a spec anchor, Given/When/Then acceptance criteria and "Depends on #n". Size: S ≤ ½ day, M ≈ 1 day, L = split it.
+Ticket titles look like `[XP-01] Level formula`: **XP** is a short code for the feature area (epic) and **01** is the ticket's number in it. The codes are made up per project when the backlog is drafted, and listed with their meaning in the **Ticket codes** table of the tracker repo's README, so nobody has to guess what `WF` or `KR` mean. Two codes are always the same: `PRE` (a prerequisite only you can do, label `po-action`) and `DISC` (created from a GitHub Discussion). Each ticket has a user story, a spec anchor, Given/When/Then acceptance criteria and "Depends on #n". Size: S ≤ ½ day, M ≈ 1 day, L = split it.
 
 ## 5. One ticket end to end
 

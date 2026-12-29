@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0
+- **Blocked column.** When Claude needs the PO, the card moves to *Blocked* (plus the `blocked` label and a comment with the exact question). The PO answers and drags it back to *In Progress*, and the next run resumes it first. Claude never picks from *Blocked*. Existing boards get the column with `AP board`, which keeps existing columns and card values.
+- **Ticket codes explained.** Codes like `[XP-01]` (epic code plus number) must be listed with their meaning in a **Ticket codes** table in the tracker repo's README. Backlog drafting writes it, and any new code adds a row. The plugin README explains the convention.
+
 ## 0.3.2
 - Wording: a `po-action` dependency is judged only by its issue being closed, even if the board's closed→Done automation is off. sprint-start and the skill agree that the PO may still include a ticket with an open prerequisite at planning. `gh secret set` shows `--env` as optional.
 
