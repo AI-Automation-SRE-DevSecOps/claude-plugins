@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.2
+- Wording: a `po-action` dependency is judged only by its issue being closed, even if the board's closed→Done automation is off. sprint-start and the skill agree that the PO may still include a ticket with an open prerequisite at planning. `gh secret set` shows `--env` as optional.
+
 ## 0.3.1
 - **PO prerequisites as tickets.** `sprint-start` and backlog drafting find work that needs accounts, credentials, paid services, domains, legal texts or decisions. They create one `[PRE-NN]` ticket per provider (label `po-action`, assigned to the PO, with a step checklist) and add it to the blocked tickets' Depends on. The runner never picks `po-action` tickets, nor tickets with an open prerequisite.
 - PRE tickets give secret commands without `--body`, to run in the PO's own terminal. Never `!`, which would put them in the chat.
