@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+- **PO prerequisites as tickets.** `sprint-start` and backlog drafting find work that needs accounts, credentials, paid services, domains, legal texts or decisions. They create one `[PRE-NN]` ticket per provider (label `po-action`, assigned to the PO, with a step checklist) and add it to the blocked tickets' Depends on. The runner never picks `po-action` tickets, nor tickets with an open prerequisite.
+- PRE tickets give secret commands without `--body`, to run in the PO's own terminal. Never `!`, which would put them in the chat.
+- Upgrading: `sprint-start` now runs `AP labels` first, which creates `po-action` on existing projects.
+
 ## 0.3.0
 - **Pipelines per service type** (`templates/pipelines/{backend,web,mobile,library}`), replacing the single CI/CD template. Every professional stage is present:
   - Backend: lint, tests and build; secret and dependency scans; CodeQL; image with Trivy scan, SBOM and push; migrations, deploy, smoke test, rollback and release tag.

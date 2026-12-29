@@ -58,6 +58,15 @@ Inbox / Refined -> (In Design) -> Ready for Dev -> In Progress -> In QC -> Ready
 - **Done**: released to production and CD on `main` passed (`sync` closes the issue). If the PO finds a problem in production, they drag it to Refined.
 - Docs-only tickets (all PRs in `docs_only` repos) go to **Done** as soon as the PO merges them.
 
+## Prerequisites (PO actions)
+Some work can't start until the PO has done something only they can do: create an account (Apple Developer, Google Play, hosting, email, Sentry, Firebase...), pay for a service, create keys or secrets, own a domain, sign an agreement, approve a licence or legal text, or make a product decision.
+- For every candidate ticket, ask: does it need an account, credential, paid service, domain, store record, legal text or decision that doesn't exist yet? Check the repos' secrets and variables (`gh secret list`, `gh variable list`) and the existing `[PRE-NN]` tickets.
+- For each missing one, create **one** tracker issue per provider, titled `[PRE-NN] <what>`, labelled `po-action`, `type/chore`, `component/infra` and assigned to the PO. Its body has Why, a step checklist, and Blocks. For secrets, give the exact `gh secret set <NAME> -R <owner>/<repo> --env <env>` command **without** `--body`, to run in the PO's own terminal so gh asks for the value with hidden input. Never suggest Claude Code's `!` prefix for secrets: `!` adds the command and its output to the chat. Secret values never go into chat, issues or files. Place it with `AP set <url> --status Inbox --priority <P0 if it blocks this sprint>`.
+- Add it to the **Depends on** line of every ticket it blocks. A `po-action` dependency counts as met only when its issue is **closed** (`gh issue view <n> --json state`), whatever its board status.
+- PRE tickets are never selected into a sprint and don't count toward capacity; list them separately as the PO's to-do, most-blocking first.
+- The `po-action` label comes from `AP labels` (idempotent); run it first on projects set up with an older plugin version.
+- Don't select a ticket whose PRE dependency is open, unless the PO commits to closing it early in the sprint; say which.
+
 ## Design gate (UI tickets)
 
 Before refining a UI ticket, look for its design: links in the issue, and the tracker repo's `design/` folder. If an approved design covers the ticket, refinement uses it for layout, states and copy. If not:

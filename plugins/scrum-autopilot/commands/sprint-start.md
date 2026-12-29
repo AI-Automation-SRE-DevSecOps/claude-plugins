@@ -6,6 +6,7 @@ argument-hint: "(no argument: the next sprint number is automatic)"
 Start the next sprint. Load the `scrum-autopilot` skill first; AP = `python3 ${CLAUDE_PLUGIN_ROOT}/skills/scrum-autopilot/scripts/autopilot.py`. The PO runs only this command and `init-project`; everything else is automatic, so finish every step here.
 
 ## 1. Close out the previous sprint
+0. `AP labels`: creates labels that newer plugin versions added (e.g. `po-action`); it never changes existing ones.
 1. `AP sync`, and report what moved.
 2. Read `sprint.current_title` from the config (`AP config-path`). If there is a previous sprint and `releases` in the config has no entry for it, or its entry has `state: partial`, run `AP release --force`. This opens the release PRs for its **Approved** tickets now instead of on its last day. Run the independent review on them (see `daily-ticket` step 2.7). `AP sync` merges them when approved and green; with `delivery.auto_merge_main` off, the PO merges them.
 3. Write a short retrospective of the previous sprint as a tracker issue `[RETRO] <sprint>` (label `type/chore`): what went well, what didn't, blockers and how long they waited, CI/CD failures, and action items, each created as an Inbox ticket. Skip this before the first sprint.
@@ -26,11 +27,12 @@ Start the next sprint. Load the `scrum-autopilot` skill first; AP = `python3 ${C
    1. **Refined**: tickets the PO sent back after testing. Read the PO's comment; it is the new requirement.
    2. **Carry-over**: *Ready for Dev*, *In Progress*, *In QC* from the previous sprint. *Ready for Human Review* and *Approved* tickets stay where they are; they're already built.
    3. **Urgent** items from triage.
-   4. **Inbox** by priority (P0, P1, P2).
-3. Select in **dependency order**: a ticket qualifies only when every ticket it depends on is *Done*, *Approved* or also selected; a selected dependency comes before the tickets that need it. If a high-priority ticket is blocked by an unselected dependency, select the dependency too, or say why not.
-4. Capacity: stop at about the last sprint's throughput (tickets that reached *Ready for Human Review* or later). For the first sprint, plan about 8 S/M tickets per week of sprint length; split L tickets first.
-5. Propose a one-sentence **Sprint Goal**.
-6. **Stop and ask the PO** to confirm or change the selection and goal (AskUserQuestion). Show the ordered list: ticket, priority, size, source (Refined / carry-over / urgent / Inbox), depends on.
+   4. **Inbox** by priority (P0, P1, P2), except `po-action` tickets.
+3. **Prerequisites.** Follow the skill's *Prerequisites (PO actions)* section: for each candidate, find missing accounts, credentials, paid services, domains, legal texts or decisions; create or reuse `[PRE-NN]` `po-action` tickets and add them to Depends on. They are the PO's to-do list, not sprint tickets.
+4. Select in **dependency order**: a ticket qualifies only when every ticket it depends on is *Done*, *Approved* or also selected (a `po-action` dependency: only when closed); a selected dependency comes before the tickets that need it. If a high-priority ticket is blocked by an unselected dependency, select the dependency too, or say why not.
+5. Capacity (PRE tickets don't count): stop at about the last sprint's throughput (tickets that reached *Ready for Human Review* or later). For the first sprint, plan about 8 S/M tickets per week of sprint length; split L tickets first.
+6. Propose a one-sentence **Sprint Goal**.
+7. **Stop and ask the PO** to confirm or change the selection and goal (AskUserQuestion). Show the ordered list: ticket, priority, size, source (Refined / carry-over / urgent / Inbox), depends on. Then show the open PRE tickets the PO should do first, and which selected tickets each one blocks.
 
 ## 4. Start it
 After the PO confirms:

@@ -90,6 +90,8 @@ The runner never pushes to `main` or `develop`. It merges only through `autopilo
 
 ## 4. Where tickets come from
 
+**Prerequisites come first.** Work that needs something only you can do (an Apple or Google developer account, hosting, an email provider, API keys, a domain, a licence, a decision) gets a `[PRE-NN]` ticket labelled `po-action`, assigned to you, with a step checklist. The tickets it blocks list it under *Depends on*, and the runner skips them until you close it.
+
 | Source | How it becomes a ticket |
 |---|---|
 | Your spec docs | Claude drafts a list and you approve it. It then creates each issue and puts it in Inbox. |
