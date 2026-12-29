@@ -22,6 +22,8 @@ Subcommands (run with --help for options):
   status-update        post a board status update (sprint goal) for the current sprint
   review-record        post the reviewer subagent's verdict on a PR (sync merges only approved commits)
   pipeline             set each repo's CI/CD stage switches (repository variables) from config
+  block                move a ticket to Blocked, label it and post the PO's question (marked)
+  answered             has the PO commented since the latest block question? (JSON)
   scheduler            install | uninstall | status of the local daily runner
 """
 from __future__ import annotations
@@ -51,7 +53,7 @@ STATUSES = [
     ("In Design", "PURPLE", "UI work: design spec written, waiting for PO review"),
     ("Ready for Dev", "BLUE", "Selected for the current sprint"),
     ("In Progress", "YELLOW", "Being implemented (or unblocked by the PO and waiting to be resumed)"),
-    ("Blocked", "RED", "Waiting for the PO: question, decision, missing secret or access. PO answers, then moves it to In Progress"),
+    ("Blocked", "RED", "Waiting for the PO's answer; the PO answers, then moves it to In Progress"),
     ("In QC", "ORANGE", "PR open: quality gate and CI running; merges into develop when green"),
     ("Ready for Human Review", "PINK", "Merged into develop and on pre-production: PO tests it, then moves it to Approved or Refined"),
     ("Approved", "GREEN", "PO accepted it on pre-production: ships in the end-of-sprint release"),
@@ -550,7 +552,7 @@ def cmd_repos(a) -> None:
 
 FIELDS_Q = """query($id:ID!){ node(id:$id){ ... on ProjectV2 { url title fields(first:50){ nodes{
   ... on ProjectV2FieldCommon { id name dataType }
-  ... on ProjectV2SingleSelectField { options { id name } }
+  ... on ProjectV2SingleSelectField { options { id name color description } }
   ... on ProjectV2IterationField { configuration { duration iterations { id title startDate duration }
                                                     completedIterations { id title startDate duration } } }
 }}}}}"""
@@ -569,9 +571,10 @@ def options_input(wanted, existing: list[dict], keep_extra: bool) -> list[dict]:
         return {**({"id": by_name[n]} if n in by_name else {}), "name": n, "color": c, "description": d}
 
     out = [opt(n, c, d) for n, c, d in wanted]
-    if keep_extra:
+    if keep_extra:  # the PO's own columns keep their colour and description
         names = {n for n, _, _ in wanted}
-        out += [opt(o["name"], "GRAY", "") for o in existing if o["name"] not in names]
+        out += [opt(o["name"], o.get("color") or "GRAY", o.get("description") or "") for o in existing
+                if o["name"] not in names]
     return out
 
 
@@ -809,6 +812,15 @@ def set_fields(cfg: dict, url: str, status=None, priority=None, size=None, epic=
         if not value:
             continue
         f = p["fields"].get(field)
+        if f and value not in f.get("options", {}) and field == "Status" and value in [n for n, _, _ in STATUSES]:
+            # A board set up by an older plugin version lacks a newer column (e.g. Blocked): add it, keep everything else.
+            fields, _ = project_fields(p["id"])
+            ensure_single_select(p["id"], fields, "Status", STATUSES, keep_extra=True)
+            fields, _ = project_fields(p["id"])
+            f["options"] = {o["name"]: o["id"] for o in fields["Status"]["options"]}
+            path = find_config()
+            if path:
+                save_config(cfg, path)
         if not f or value not in f.get("options", {}):
             raise Fail(f"{field} has no option {value!r} (options: {sorted((f or {}).get('options', {}))})")
         gh("project", "item-edit", "--id", item_id, "--project-id", p["id"], "--field-id", f["id"],
@@ -1472,6 +1484,38 @@ def cmd_sprint_next(a) -> None:
     emit(res)
 
 
+BLOCK_TAG = "<!-- scrum-autopilot:blocked -->"
+
+
+def cmd_block(a) -> None:
+    """Move a ticket to Blocked, label it, and post the question for the PO (marked, so `answered` can find it)."""
+    cfg, _ = load_config()
+    url = resolve_issue_url(cfg, a.issue)
+    question = pathlib.Path(a.question_file).read_text().strip()
+    set_fields(cfg, url, status="Blocked")
+    gh("issue", "edit", url, "--add-label", "blocked", check=False)
+    gh("issue", "comment", url, "--body", f"**Blocked: waiting for the PO.**\n\n{question}\n\n"
+       "Answer in a comment, then drag the card back to **In Progress**.\n\n" + BLOCK_TAG)
+    emit({"issue": url, "status": "Blocked"})
+
+
+def cmd_answered(a) -> None:
+    """Has someone commented since the latest block question? (The runner and the PO may share one GitHub account,
+    so the answer is found by position after the marked question, not by author. Runner comments carry markers.)"""
+    cfg, _ = load_config()
+    url = resolve_issue_url(cfg, a.issue)
+    comments = gh_json("issue", "view", url, "--json", "comments",
+                       "--jq", "[.comments[] | {author: .author.login, body, createdAt}]") or []
+    last_q = max((i for i, c in enumerate(comments) if BLOCK_TAG in (c["body"] or "")), default=None)
+    if last_q is None:
+        # Blocked before 0.4.1 (no marker): don't guess; the PO re-confirms by answering after a new question.
+        emit({"issue": url, "answered": False, "reason": "no marked block question found"})
+        return
+    answers = [c for c in comments[last_q + 1:] if "<!-- scrum-autopilot" not in (c["body"] or "")]
+    emit({"issue": url, "answered": bool(answers), "question_at": comments[last_q]["createdAt"],
+          "answer": [{"author": c["author"], "at": c["createdAt"], "body": c["body"]} for c in answers]})
+
+
 def cmd_pipeline(a) -> None:
     """Set each code repo's stage switches (repository variables) from config: repos[].stages overrides defaults."""
     cfg, _ = load_config()
@@ -1603,6 +1647,9 @@ def main() -> None:
     p = sub.add_parser("sync"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_sync)
     p = sub.add_parser("release"); p.add_argument("--dry-run", action="store_true"); p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_release)
     p = sub.add_parser("sprint-next"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_sprint_next)
+    p = sub.add_parser("block"); p.add_argument("issue"); p.add_argument("--question-file", required=True)
+    p.set_defaults(fn=cmd_block)
+    p = sub.add_parser("answered"); p.add_argument("issue"); p.set_defaults(fn=cmd_answered)
     p = sub.add_parser("pipeline"); p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_pipeline)
     p = sub.add_parser("review-record"); p.add_argument("pr"); p.add_argument("--verdict", required=True, choices=["approve", "changes"])
     p.add_argument("--summary-file"); p.set_defaults(fn=cmd_review_record)

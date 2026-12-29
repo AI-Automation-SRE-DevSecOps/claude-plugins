@@ -36,6 +36,7 @@ A workspace is the folder that holds the project's repo clones. Its config is `.
 - `AP release [--dry-run] [--force]`: on the sprint's last day (`--force`: now), opens one release PR per code repo with only the *Approved* tickets.
 - `AP sprint-next`: starts the next sprint number today; later sprints shift after it.
 - `AP status-update --body TEXT`: posts the sprint goal as a board status update.
+- `AP block <issue> --question-file F` / `AP answered <issue>`: block a ticket for the PO / check whether the PO answered since the question.
 - `AP review-record <pr> --verdict approve|changes --summary-file F`: records the reviewer subagent's verdict for the PR's current commit.
 - Setup: `preflight`, `repos`, `pipeline` (stage switches as repository variables), `board`, `labels`, `protect`, `scheduler install|uninstall|status`.
 - A ticket that enables a pipeline stage (deploy, store release...) replaces the stage's `>>> REPLACE` step, asks the PO for the secrets it names, then sets the switch in `repos[].stages` and runs `AP pipeline`.
@@ -52,7 +53,7 @@ Inbox / Refined -> (In Design) -> Ready for Dev -> In Progress <-> Blocked -> In
 - **In Design**: a UI ticket (touches a `mobile` or `web` repo, or labelled `component/design`) whose design spec PR waits for the PO.
 - **Ready for Dev**: the current sprint's backlog. Pick order: `hotfix` first, then Priority, then dependencies satisfied, then lowest issue number.
 - **In Progress**: Claude is building, or fixing a PR labelled `ci-failed`, `merge-conflict` or `human-changes`. An *In Progress* ticket still labelled `blocked` was just unblocked by the PO and is resumed first.
-- **Blocked**: Claude needs the PO (a question, decision, missing secret or access, or 3 failed QC/review rounds). The card has the `blocked` label and a comment with the exact question. The PO answers in a comment and drags it back to *In Progress*; Claude never picks a ticket from *Blocked*.
+- **Blocked**: Claude needs the PO (`AP block`) (a question, decision, missing secret or access, or 3 failed QC/review rounds). The card has the `blocked` label and a comment with the exact question. The PO answers in a comment and drags it back to *In Progress*; Claude never picks a ticket from *Blocked*.
 - **In QC**: the PR is open. It stays a draft while QC runs. Then an independent reviewer subagent reviews it (`review-criteria.md`). Once it is approved, marked ready and CI is green, `sync` merges it.
 - **Ready for Human Review**: merged into `develop` and deployed to the pre-production environment by CD. The PO tests it, then drags it to **Approved**, or to **Refined** with a comment.
 - **Approved**: ships in the end-of-sprint release (release PR reviewed by the subagent, then merged). Tickets not Approved by then are reverted on the release branch and ship in a later release.
@@ -61,7 +62,7 @@ Inbox / Refined -> (In Design) -> Ready for Dev -> In Progress <-> Blocked -> In
 
 ## Ticket codes
 
-Ticket titles are `[<CODE>-<NN>] <what>`. CODE is a short code for the epic (e.g. `AUTH`, `XP`), NN the ticket number within it. Fixed codes: `PRE` (PO prerequisite, label `po-action`) and `DISC-<repo>-<n>` (from a GitHub Discussion). Whenever you use a code that isn't explained yet, add it to the **Ticket codes** table in the tracker repo's README (code, Epic field name, plain-language meaning; open a docs PR). Never leave a code unexplained.
+Ticket titles are `[<CODE>-<NN>] <what>`. CODE is a short code for the epic (e.g. `AUTH`, `XP`), NN the ticket number within it. Fixed codes: `PRE` (PO prerequisite, label `po-action`), `DISC-<repo>-<n>` (from a GitHub Discussion) and `RETRO` (sprint retrospective). Whenever you use a code that isn't explained yet, add it to the **Ticket codes** table in the tracker repo's README (code, Epic field name, plain-language meaning) on a `docs/ticket-codes` branch, reusing its open PR if there is one. The PO merges it (docs-only tracker), or it goes into `develop` like any ticket PR. Never leave a code unexplained.
 
 ## Prerequisites (PO actions)
 Some work can't start until the PO has done something only they can do: create an account (Apple Developer, Google Play, hosting, email, Sentry, Firebase...), pay for a service, create keys or secrets, own a domain, sign an agreement, approve a licence or legal text, or make a product decision.
@@ -108,9 +109,10 @@ Stop on:
 - a product decision
 - a new paid service or credentials
 - anything that touches production outside the release and hotfix PRs
-- 3 failed QC rounds on one ticket
+- 3 failed QC or review rounds on one ticket
+- a missing secret, credential or access that the PO must provide
 
-Then move it to **Blocked** (`AP set <issue> --status Blocked`), add the `blocked` label, comment the exact question (what you need, the options, your recommendation) and move on. The PO answers and drags the card back to *In Progress*, and Claude resumes it on the next run.
+Then write the exact question (what you need, the options, your recommendation) to a file and run `AP block <issue> --question-file <file>`: the card moves to **Blocked** with the `blocked` label and the marked question. The PO answers in a comment and drags it back to *In Progress*; the next run checks `AP answered <issue>` and resumes only if there is an answer.
 
 ## Honesty
 
