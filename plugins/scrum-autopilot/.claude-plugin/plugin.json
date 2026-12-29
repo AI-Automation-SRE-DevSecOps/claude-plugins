@@ -1,6 +1,6 @@
 {
   "name": "scrum-autopilot",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Bootstraps a project for AI-run Scrum on GitHub - login, repos, project board, labels, branch rulesets, CI/CD, optional sdlc-team and agent-memory - then runs sprints: triage, daily ticket delivery (design, refine, build, QC, PR), review sync and release",
   "author": {
     "name": "AI-Automation-SRE-DevSecOps",

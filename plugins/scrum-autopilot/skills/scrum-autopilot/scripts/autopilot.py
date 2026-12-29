@@ -446,7 +446,12 @@ def cmd_repos(a) -> None:
             if write:
                 r["actions"].append(f"would open PR chore/scrum-autopilot-setup -> {pr_base(repo, base)}")
             continue
-        gh("repo", "edit", r["repo"], "--delete-branch-on-merge", check=False)
+        if docs_only(repo):
+            gh("repo", "edit", r["repo"], "--delete-branch-on-merge", check=False)
+        else:
+            # Auto-delete would remove develop when a develop -> main release PR is merged (rulesets that
+            # protect it are unavailable on GitHub Free). Feature branches are deleted by `gh pr merge --delete-branch`.
+            gh("repo", "edit", r["repo"], "--delete-branch-on-merge=false", check=False)
         if not created and ok(["git", "rev-parse", "--verify", "origin/chore/scrum-autopilot-setup"], cwd=str(path)):
             r["not_added_yet"] = write
             r["actions"].append("chore/scrum-autopilot-setup already exists; scaffold skipped (merge or delete it first)")

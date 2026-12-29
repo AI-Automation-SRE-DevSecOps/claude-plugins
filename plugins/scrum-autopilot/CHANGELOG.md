@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.5
+- `repos` turns GitHub's "automatically delete head branches" **off** for repos with `develop` (it was turned on). With it on, merging a `develop -> main` release PR deleted `develop`. Docs-only repos keep it on.
+
 ## 0.1.4
 - The daily runner passes `--disallowedTools` for `gh pr merge`, force pushes and repo/project deletion, so headless runs can never merge even when the workspace `settings.json` allows it for interactive sessions. Re-run `autopilot.py scheduler install` to regenerate an existing runner.
 
