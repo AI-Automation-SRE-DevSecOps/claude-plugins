@@ -1,90 +1,132 @@
 # scrum-autopilot
 
-Run a software project as Scrum on GitHub, with Claude as the delivery team and you as the Product Owner.
+Run a software project as Scrum on GitHub. You are the Product Owner; Claude is the delivery team.
 
-One command sets up a new or existing project: GitHub login, repos, a project board, labels, branch rules, CI/CD and lint. After that, Claude works through each sprint. It triages issues, then designs, refines, builds, tests and opens PRs for every sprint ticket, every day. It moves each ticket across the board, and it continues after your Claude usage limit resets. You review the PRs and approve the release.
+- **You:** confirm each sprint, review and merge PRs, approve releases.
+- **Claude:** triages issues, designs, builds, tests and opens PRs for every sprint ticket on a local schedule, and keeps the board up to date. It continues after your usage limit resets.
 
-## Install
+Examples use a made-up product `acme` with repos `acme-spec` (docs), `acme-api` (Go) and `acme-app` (Flutter).
+
+## 1. Prerequisites and install
+
+```bash
+brew install git gh
+gh auth login
+gh auth refresh -s repo,workflow,project,read:org
+```
+
+Then, inside Claude Code:
 
 ```
 /plugin marketplace add AI-Automation-SRE-DevSecOps/claude-plugins
 /plugin install scrum-autopilot@sre-devsecops
 ```
 
-Restart Claude Code. Then, in the folder that will hold the project's repos:
+Restart Claude Code. To update later: `claude plugin marketplace update sre-devsecops && claude plugin update scrum-autopilot@sre-devsecops`.
 
+## 2. Set up a project (once)
+
+```bash
+mkdir -p ~/workspace/acme && cd ~/workspace/acme && claude
 ```
-/scrum-autopilot:init-project My Product
+```
+/scrum-autopilot:init-project Acme
 ```
 
-### Optional companions
-`init-project` asks whether you want these, and installs them only if you say yes:
+It asks questions, shows a preview before every change on GitHub, and is safe to re-run.
 
-| Companion | What it adds | Without it |
+| Step | What you answer or do | What it creates (`autopilot.py` command) |
 |---|---|---|
-| [`sdlc-team`](../sdlc-team/) | Each ticket is delivered by a virtual team: PO, BA, architect, developers, security, QA/QE/QC and SRE agents | A built-in single-agent flow: refine → build → test → self-review → PR |
-| [agent-memory](https://github.com/AI-Automation-SRE-DevSecOps/agent-memory) | Long-term project memory: decisions, lessons and code graph, kept across sessions | Each session relies on the board, the issues and the repos only |
+| 1. Login | Run any fix it prints, e.g. `! gh auth refresh -s project` | — (`preflight`) |
+| 2. Repos | Owner, repo names, type, stack; which repo holds tickets | Repos, clones, `develop` branch. CI/CD, pre-push hook, issue/PR templates, lint config, `AGENTS.md`, Definition of Done (`repos`) |
+| 3. Process | Sprint length, epics, sdlc-team and memory on/off, review model, design gate | `.scrum-autopilot/config.json` |
+| 4. Board | New board, or the number of an existing one | **GitHub Project board** with Status columns, Priority, Size, Epic and a Sprint iteration field, linked to every repo (`board`). Plus labels (`labels`) and branch rulesets (`protect`) |
+| 5. Services | Logins and secrets, typed by you: `! gh secret set NAME -R acme-org/acme-api` | Deploy environments `staging` and `production` |
+| 6. Runner | Interval and time window | `.claude/settings.json` and the daily runner (`scheduler install`) |
+| 7. Backlog | Approve the drafted ticket list | Issues on the board in **Inbox** |
 
-## Commands
+Notes:
+- **Existing repos** get the setup as a PR and no file is overwritten. If `develop` is behind `main`, it first opens a sync PR. Merge that with **Create a merge commit**, then run setup again.
+- **Docs-only repos** (`spec` type) get templates only: no `develop`, no CI/CD, and PRs go into `main`.
+- **GitHub Free** can't apply rulesets to private repos. The pre-push hook and the CI branch check are then the only guards.
 
-| Command | When | What it does |
+**Then, by hand:**
+1. Merge the setup PRs.
+2. In each code repo clone, run `git config core.hooksPath .githooks`.
+3. On the board, add views (the API can't create them): *Board* filtered to `sprint:@current`, *Backlog* sorted by Priority, and *Roadmap*.
+4. Write `deploy/deploy.sh <env> <image>` in each service repo. Until it exists, CD builds the image but deploys nothing.
+
+## 3. Run a sprint
+
+| When | Command | What happens |
 |---|---|---|
-| `/scrum-autopilot:init-project [name]` | Once per project | Logs you in to GitHub and asks about your repos (name, type, stack) and process choices. Creates or adopts the repos, the board, labels, rulesets, CI/CD and hooks. Sets up service logins and secrets and the daily runner. Can draft the backlog from your spec docs. |
-| `/scrum-autopilot:sprint-start [sprint]` | Start of each sprint | Triages open issues and discussions in every repo onto the board. Urgent-labelled items go straight into the sprint. Then proposes the sprint backlog and goal for you to confirm. |
-| `/scrum-autopilot:daily-ticket [issue]` | Every day (the runner calls it) | Syncs reviews, pulls in urgent issues, then delivers *Ready for Dev* tickets one at a time until the session budget is nearly used up. |
-| `/scrum-autopilot:sprint-review [sprint]` | End of sprint | Reviews the sprint with you and writes a retrospective. When everything is Done and you say so, opens the develop → main release PRs. |
+| Sprint start | `/scrum-autopilot:sprint-start Sprint 1` | Triages open issues and discussions in all repos. Labelled urgent → into the sprint now; the rest → Inbox. Proposes the sprint and waits for your OK, then sets each chosen ticket to **Ready for Dev** and **Sprint 1**. Don't drag cards yourself: the runner only picks tickets in the current sprint. |
+| Every 2 h | automatic (`/scrum-autopilot:daily-ticket`) | Takes the next ticket and moves it through **In Progress → In QC → Ready for Human Review**, ending with a PR into `develop`. UI tickets first get a design spec PR (**In Design**). When it needs a decision, it labels the ticket `blocked` and asks in a comment. |
+| Any time | You review PRs | **Accept:** merge it, or tell Claude "merge PR 12". **Changes:** comment, then move the card to *In Progress* and add the `human-changes` label. |
+| Next run | automatic | All of a ticket's PRs merged → issue closed, card set to **Done**. Done means merged into `develop`, not deployed. |
+| Sprint end | `/scrum-autopilot:sprint-review Sprint 1` | Review and a `[RETRO]` issue. When you say so, opens `develop → main` release PRs; your merge deploys production. |
 
-## The board
+Claude's PRs are opened with your GitHub account, so you can't formally approve them. That's why you accept by merging. With a second "bot" GitHub account for Claude, you approve instead and the runner merges.
 
-```
-Inbox → In Design → Ready for Dev → In Progress → In QC → Ready for Human Review → Done
- you     you review    you select      Claude        Claude      you review the PR      merged
-```
+The runner never pushes to `main`/`develop` and never merges. To pause it, create `.scrum-autopilot/PAUSED` in the workspace. Logs are in `.scrum-autopilot/logs/`.
 
-- **Urgency comes from labels.** `priority/urgent` or `priority/high` (also `urgent`, `critical`, `p0`, `blocker`, `hotfix`) puts an issue into the current sprint the same day. Everything else lands in Inbox.
-- **UI tickets pass a design gate.** Claude writes `design/specs/<issue>-<slug>.md` in the tracker repo and opens a PR for it. Building starts once you merge it. You can switch the gate off.
-- **Review → Done.** When a reviewer requests changes, the ticket goes back to *In Progress* with the `human-changes` label, and Claude fixes it first. When a reviewer approves and CI is green, the PR is merged and the ticket goes to *Done*. Turn this off with `auto_merge_on_approval`.
+## 4. Where tickets come from
 
-## Branches, CI and CD
+| Source | How it becomes a ticket |
+|---|---|
+| Your spec docs | Claude drafts a list and you approve it. It then creates each issue and puts it in Inbox. |
+| Issues in any repo | Triage adds labels and places the issue (urgent → current sprint, else Inbox) |
+| Discussions asking for work | A new tracker issue `[DISC-<repo>-<n>] ...` linking to the discussion |
+| You | Open an issue with the *User story* template. Add `priority/urgent` to pull it in now. |
 
-- Docs repos (`spec` type, or `"docs_only": true`) get only issue/PR templates and `AGENTS.md`: no `develop`, no CI/CD, PRs straight into `main`.
-- `feature/* fix/* chore/* …` → PR into `develop`. `hotfix/*` → PR into `main`. `main`, `master` and `develop` are protected.
-- **CI on every PR:** a `check-source-branch` job, then lint, test and build for the repo's stack (Go, Node, Python, Flutter, Java or generic). Services also build a Docker image and push it to GHCR.
-- **CD on every push:** `develop` deploys to staging, and `main` deploys to production, through `deploy/deploy.sh <env> <image>`. You write that script once for your host.
-- **Branch rulesets:** no direct pushes, CI must pass, and 1 approval is required. GitHub's Free plan doesn't support rulesets on private repos. `init-project` detects this and explains your options.
+Ticket title format is `[<EPIC>-<NN>] <what>`. Each ticket has a user story, a spec anchor, Given/When/Then acceptance criteria and "Depends on #n". Size: S ≤ ½ day, M ≈ 1 day, L = split it.
 
-**Approving your own PRs.** Claude works through your GitHub account, so its PRs are authored by you, and GitHub won't let you approve your own PR. Pick one of these during init:
-- `admin-bypass`: repo admins can merge reviewed PRs without a formal approval.
-- `bot-account`: give Claude a second GitHub account, and you approve its PRs normally.
+## 5. One ticket end to end
 
-## The daily runner
+The ticket is `[INFRA-02] acme-app CI`: issue #8 in `acme-spec`, code in `acme-app`, depending on #9. `AP` = `autopilot.py`.
 
-A launchd job (macOS) or cron job (Linux) runs `claude -p "/scrum-autopilot:daily-ticket"` every N hours inside a time window. A lock file stops two runs from overlapping.
-- **Usage limit:** if your Claude usage limit runs out, the run ends with a hand-off comment on the ticket, and the next run after the reset continues from it.
-- **Pause:** create `.scrum-autopilot/PAUSED` in the workspace.
-- **Logs:** `.scrum-autopilot/logs/`.
-- **Manage it:** `autopilot.py scheduler status|uninstall`.
+| # | Step | Who | Command | Board / result |
+|---|---|---|---|---|
+| 1 | Create | Claude | `gh issue create -R acme-org/acme-spec --title "[INFRA-02] ..." --body "<story, AC, deps>" --label type/feature --label component/app` | Issue #8 |
+| 2 | Add to board | Claude | `AP set 8 --status Inbox --priority P0 --size M --epic Infra` | **Inbox** |
+| 3 | Link deps | Claude | `gh issue edit 8 --body "<... Depends on: #9>"` | — |
+| 4 | Plan sprint | You confirm | `AP set 8 --status "Ready for Dev" --sprint current` | **Ready for Dev** |
+| 5 | Pick | Runner | `AP sync` · `AP items --status "Ready for Dev" --current-sprint` | Chosen once #9 is Done |
+| 6 | Claim | Runner | `AP set 8 --status "In Progress"` · `gh issue comment 8 --body "<plan>"` | **In Progress** |
+| 7 | Branch | Runner | `git -C acme-app switch -c feature/8-app-ci origin/develop` | — |
+| 8 | Build | Runner | `/sdlc-team:deliver` (or the built-in flow) | Code and tests committed |
+| 9 | QC | Runner | `AP set 8 --status "In QC"` · `flutter pub get && flutter analyze && flutter test` | **In QC** |
+| 10 | PR | Runner | `git push -u origin feature/8-app-ci` · `gh pr create --base develop --body "Closes acme-org/acme-spec#8 ..."` · `AP set 8 --status "Ready for Human Review"` | **Ready for Human Review** |
+| 11 | CI | GitHub | `ci.yml`: branch check → lint/test/build → image | Checks on the PR |
+| 12 | Review | You | Merge (or `gh pr merge 12 --squash --delete-branch`) | Merged into `develop` |
+| 13 | Done | Runner | `AP sync` → `gh issue close 8` + Status Done | **Done** |
+| 14 | Staging | GitHub | `cd.yml` on push to `develop` → `deploy/deploy.sh staging <image>` | Staging updated |
+| 15 | Release | You approve | `gh pr create --base main --head develop --title "release: Sprint 1"` → you merge | Production deployed |
 
-## Workspace layout
+If the usage limit runs out mid-ticket, the runner pushes work in progress, posts a hand-off comment, and the next run continues from it.
 
-```
-my-product/                  ← where you ran init-project
-  .scrum-autopilot/
-    config.json              ← repos, board ids, process choices (edit and re-run steps freely)
-    bin/run-daily.sh         ← the runner (stays valid across plugin updates)
-    logs/
-  .claude/settings.json      ← allow/deny rules for headless runs (no pushes to protected branches, no direct merges)
-  my-product-spec/           ← tracker repo: tickets, docs, design/
-  my-product-api/
-  my-product-app/
-```
+## 6. `autopilot.py` reference
 
-## The helper script
+All commands print JSON and are safe to re-run.
 
-`skills/scrum-autopilot/scripts/autopilot.py` handles every deterministic GitHub step. It needs only Python 3.9+ and `gh`, and each step can be re-run safely:
+| Command | Purpose |
+|---|---|
+| `preflight` | Check tools, gh login and scopes |
+| `repos [--dry-run]` | Create or adopt repos and add the setup files |
+| `board` | Create or adopt the Project board and its fields |
+| `labels [--dry-run]` · `protect [--dry-run]` | Create missing labels · add branch rulesets |
+| `items [--status S] [--current-sprint]` | List board items |
+| `set <issue> --status/--priority/--size/--epic/--sprint` | Add an issue to the board and set its fields |
+| `triage [--urgent-only]` | Open issues and discussions not yet on the board |
+| `sync [--dry-run]` | Merged → Done, changes requested → In Progress |
+| `scheduler install\|uninstall\|status` | Manage the daily runner |
 
-```
-autopilot.py preflight | repos [--dry-run] | board | labels | protect [--dry-run]
-autopilot.py items [--status ..] [--current-sprint] | set <issue> --status .. --priority .. --sprint current
-autopilot.py triage [--urgent-only] | sync [--dry-run] | scheduler install|uninstall|status
-```
+## 7. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `missing_scopes` | `! gh auth refresh -s repo,workflow,project,read:org` |
+| `scaffold deferred` | Merge the `main → develop` sync PR (merge commit), then run `repos` again |
+| Runner does nothing | No *Ready for Dev* ticket in the current sprint: run `sprint-start` |
+| Ticket stuck in review | Merge the PR yourself; the next run moves it to Done |
+| Claude won't merge when you ask | Remove `gh pr merge` from the workspace `.claude/settings.json` deny list (the runner blocks merging on its own) |
