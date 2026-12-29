@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.2.0
+The PO runs only `init-project` and `sprint-start`; the rest of the sprint is automatic.
+- **Auto-merge into develop:** ticket PRs open as drafts, QC runs, Claude marks them ready, and `sync` merges them into `develop` once CI is green. The card moves to *Ready for Human Review* for the PO to test on staging. CI failures, conflicts and change requests send it back to *In Progress* (`ci-failed`, `merge-conflict`, `human-changes`).
+- **New statuses:** *Approved* (the PO accepted it on staging) and *Refined* (the PO sent it back after testing).
+- **`release`:** on the sprint's last day, opens a release PR per code repo with only the *Approved* tickets. Unapproved ones are reverted on `release/sprint-N` and re-applied in a later release once Approved. The PO merges it; `sync` moves the tickets to *Done* when CD on `main` passes.
+- **Hotfixes:** a released ticket sent back to *Refined* with a High/Urgent label is fixed in the current sprint: a `hotfix/` PR into `main` plus a cherry-pick backport into `develop`. It's *Done* after CD passes.
+- **`sprint-next`:** `sprint-start` takes no argument. It starts the next sprint number today and shifts later sprints, keeping every card's sprint.
+- **`status-update`:** posts the sprint goal on the board.
+- **`sprint-start` planning:** includes *Refined* tickets, follows dependency order, releases and retros the previous sprint. `sprint-review` is optional.
+- **PRs say `Refs`, not `Closes`:** tickets close when they reach production.
+- **Release branches:** CI and the pre-push hook allow `release/*` into `main`.
+- **`repos`:** no longer proposes merging `main` into `develop` once `main` carries release reverts.
+- **Independent review before every merge:** a fresh reviewer subagent checks each PR against `review-criteria.md` (Google code review, OWASP, tests, contracts, release and hotfix rules). `review-record` pins its verdict to the PR's head commit, and `sync` merges only approved commits. `review-changes` sends a ticket back.
+- **`delivery.auto_merge_main`:** release and hotfix PRs into `main` merge the same way (merge commit for releases; `develop` is never deleted). Merges use the owner's bypass (`--admin`) when a ruleset requires a review.
+- **Pipeline options at init (`pipeline`):** CI on PRs into develop, CD to a named pre-production environment, CI on PRs into main, CD to production. A PR title containing `[Skip-CI]` skips lint, test and image; the branch check always runs.
+- **CD wait:** a fresh merge waits for its CD run instead of counting "no run yet" as success.
+- **`protect`:** `develop` and `main` both require 1 review, which the owner bypasses.
+- **Hardening from the independent review:**
+  - Merges are pinned to the reviewed commit (`--match-head-commit`). `--admin` is used only when a review rule blocks the merge.
+  - Only verdicts posted by the runner's own account count.
+  - Release PRs are never treated as a ticket's PRs, and their body lists tickets in a form that doesn't link to them.
+  - `release` maps each commit to its PR through GitHub's commit-to-PR API (squash, merge or rebase merges; no PR-list limit). A commit with no PR into `develop` blocks the release instead of shipping. A merge commit is reverted with `-m 1`. *Done* tickets (hotfix backports) ship instead of being reverted. The release is always a `release/sprint-N` snapshot, so later merges into `develop` can't join it. State is saved per repo and an open release PR is reused, so a failed run can be re-run.
+  - `sprint-next` reads the board when the config has no started sprint (upgrades from 0.1.x) and refuses to overlap a sprint that started today.
+  - `sync` keeps going when one ticket fails.
+  - CI re-runs on PR title edits, so `[Skip-CI]` can't leave stale green checks.
+
 ## 0.1.5
 - `repos` turns GitHub's "automatically delete head branches" **off** for repos with `develop` (it was turned on). With it on, merging a `develop -> main` release PR deleted `develop`. Docs-only repos keep it on.
 

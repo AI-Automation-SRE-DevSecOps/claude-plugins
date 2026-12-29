@@ -2,7 +2,7 @@
 <!-- What changed and why -->
 
 ## Ticket
-Closes {{TRACKER}}#<issue>   <!-- or "Part of {{TRACKER}}#<issue>" when the ticket spans several repos -->
+Refs {{TRACKER}}#<issue>   <!-- "Refs", not "Closes": the ticket closes when it reaches production -->
 
 ## Test evidence
 <!-- Commands run and their results, e.g. `{{VERIFY}}` -->

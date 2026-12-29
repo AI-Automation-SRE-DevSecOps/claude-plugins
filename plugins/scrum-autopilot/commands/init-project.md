@@ -29,8 +29,19 @@ Ask:
 - **Epics** (optional now; they can come from the spec later).
 - **sdlc-team** (multi-agent delivery, recommended): use it? If yes and `preflight.optional.sdlc_team_installed` is false, run the two `sdlc_team_install` commands; `engine = sdlc`. If no, `engine = builtin`.
 - **Long-term memory** (agent-memory, recommended): use it? If yes and not installed, run the `agent_memory_install` commands from the workspace folder (needs Node 20+). Its CLAUDE.md block tells sessions how to use it; the commands here stay memory-agnostic.
-- **Review model**: Claude works through the user's own GitHub account, so its PRs are authored by the user, and GitHub doesn't let anyone approve their own PR. Offer: `admin-bypass` (rulesets let repo admins merge reviewed PRs without a formal approval - simplest for a solo PO) or `bot-account` (Claude uses a second GitHub account; the PO approves normally - needs that account logged in to `gh`). Also `required_reviews` (default 1).
-- **Merge on approval** (`auto_merge_on_approval`, default yes) and **design gate** for UI tickets (default yes).
+- **Pipeline**, asked stage by stage (stored in `pipeline`):
+  1. PR into `develop`: run CI? (`pr_develop_ci`, default yes)
+  2. Merge into `develop` (push): run CD to a pre-production environment? (`push_develop_cd`, default yes) What is it called (`staging`, `uat`, `non-prod`, ...)? (`preprod_env`)
+  3. PR into `main`/`master`: run CI? (`pr_main_ci`, default yes; the branch-name check always runs)
+  4. Merge into `main` (push): run CD to production? (`push_main_cd`, default yes)
+
+  Any PR whose title contains `[Skip-CI]` skips lint, test and image (the branch check still runs).
+- **Who merges.** `main`/`master` and `develop` are protected: no direct pushes, and a PR needs 1 review, which the owner bypasses. Claude opens PRs with the owner's account, so it can merge without the PO. Before every such merge, an independent reviewer subagent reviews the PR against `review-criteria.md`, and only an `approve` verdict on the current commit merges. Ask:
+  - auto-merge into `develop` (`delivery.auto_merge`, default yes)
+  - auto-merge release and hotfix PRs into `main` (`delivery.auto_merge_main`, default no: the PO clicks merge for production)
+
+  The PO tests on the pre-production environment and moves cards to *Approved* or *Refined* instead of reviewing code.
+- **Design gate** for UI tickets (default yes).
 - **Daily runner**: on/off, every N hours (default 2), active window (default 08-22), weekdays only, permission mode (`auto` recommended; `acceptEdits` if auto isn't available).
 
 Write `.scrum-autopilot/config.json` with the keys described in the skill (`repos[].path` defaults to the repo name). Add `.scrum-autopilot/logs/` and `.scrum-autopilot/run.lock` to the workspace `.gitignore` if the workspace is itself a git repo.
@@ -43,8 +54,8 @@ Write `.scrum-autopilot/config.json` with the keys described in the skill (`repo
 ## 5. Other services
 Ask which services the project deploys to or depends on (container registry - GHCR works with no setup; hosting such as Railway, Fly.io, Render, DigitalOcean, GCP, AWS; error tracking such as Sentry; app stores). For each one chosen:
 - If its CLI login is interactive (`fly auth login`, `railway login`, `doctl auth init`, `gcloud auth login`, `aws configure sso` ...), ask the user to run it with `! <command>` and wait.
-- Secrets go to GitHub only through `gh secret set <NAME> -R <owner>/<repo> [--env staging|production]`, which the user runs so the value is typed into their terminal, never into the chat or a file.
-- Create deploy environments: `gh api -X PUT repos/<owner>/<repo>/environments/staging` (and `production`).
+- Secrets go to GitHub only through `gh secret set <NAME> -R <owner>/<repo> [--env <preprod_env>|production]`, which the user runs so the value is typed into their terminal, never into the chat or a file.
+- Create deploy environments: `gh api -X PUT repos/<owner>/<repo>/environments/<preprod_env>` (and `production`).
 - If CD needs `deploy/deploy.sh` and the user wants it now, add a backlog ticket for it instead of guessing the host details.
 
 ## 6. Headless permissions and daily runner
@@ -59,7 +70,8 @@ Skip this step if the board already holds backlog items (`AP items`), unless the
 ## 8. Done
 If the workspace already has its own `.claude/commands/` files that do the same job (for example a local `daily-ticket.md` or `sprint-start.md`), list them and offer to delete them, so only the `/scrum-autopilot:` versions remain.
 
-Print what was set up (repos, board URL, protection result, services, runner) and the remaining manual steps. Then explain the routine:
-- `/scrum-autopilot:sprint-start` at the start of each sprint.
-- The daily runner, or `/scrum-autopilot:daily-ticket` by hand.
-- `/scrum-autopilot:sprint-review` at the end of the sprint.
+Print what was set up (repos, board URL, protection result, services, runner) and the remaining manual steps (board views: show the Sprint field on cards and filter `sprint:@current`). Then explain the routine. The PO runs only `/scrum-autopilot:sprint-start` at the start of each sprint; the runner does the rest:
+- It builds tickets, has each PR reviewed by a subagent, and merges them into `develop` (pre-production).
+- The PO tests each ticket on pre-production and drags it to *Approved* or *Refined*.
+- On the sprint's last day, it opens the release PR with the Approved tickets. A reviewer subagent reviews it, and it merges (or waits for the PO when `auto_merge_main` is off).
+- When CD passes, tickets go to *Done*. A problem found in production goes to *Refined*: next sprint, or a hotfix now if labelled High/Urgent.

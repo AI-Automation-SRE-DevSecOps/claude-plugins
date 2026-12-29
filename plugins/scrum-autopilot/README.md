@@ -2,8 +2,7 @@
 
 Run a software project as Scrum on GitHub. You are the Product Owner; Claude is the delivery team.
 
-- **You:** confirm each sprint, review and merge PRs, approve releases.
-- **Claude:** triages issues, designs, builds, tests and opens PRs for every sprint ticket on a local schedule, and keeps the board up to date. It continues after your usage limit resets.
+You run **two commands**: `init-project` once, and `sprint-start` at the start of each sprint. Everything else is automatic. No PR waits for you: an independent reviewer subagent reviews each one before it merges. You test the result on pre-production and production and drag cards on the board.
 
 Examples use a made-up product `acme` with repos `acme-spec` (docs), `acme-api` (Go) and `acme-app` (Flutter).
 
@@ -33,51 +32,60 @@ mkdir -p ~/workspace/acme && cd ~/workspace/acme && claude
 /scrum-autopilot:init-project Acme
 ```
 
-It asks questions, shows a preview before every change on GitHub, and is safe to re-run.
+It asks questions, shows a preview before every change on GitHub, and is safe to re-run. It creates:
 
-| Step | What you answer or do | What it creates (`autopilot.py` command) |
-|---|---|---|
-| 1. Login | Run any fix it prints, e.g. `! gh auth refresh -s project` | — (`preflight`) |
-| 2. Repos | Owner, repo names, type, stack; which repo holds tickets | Repos, clones, `develop` branch. CI/CD, pre-push hook, issue/PR templates, lint config, `AGENTS.md`, Definition of Done (`repos`) |
-| 3. Process | Sprint length, epics, sdlc-team and memory on/off, review model, design gate | `.scrum-autopilot/config.json` |
-| 4. Board | New board, or the number of an existing one | **GitHub Project board** with Status columns, Priority, Size, Epic and a Sprint iteration field, linked to every repo (`board`). Plus labels (`labels`) and branch rulesets (`protect`) |
-| 5. Services | Logins and secrets, typed by you: `! gh secret set NAME -R acme-org/acme-api` | Deploy environments `staging` and `production` |
-| 6. Runner | Interval and time window | `.claude/settings.json` and the daily runner (`scheduler install`) |
-| 7. Backlog | Approve the drafted ticket list | Issues on the board in **Inbox** |
-
-Notes:
-- **Existing repos** get the setup as a PR and no file is overwritten. If `develop` is behind `main`, it first opens a sync PR. Merge that with **Create a merge commit**, then run setup again.
-- **Docs-only repos** (`spec` type) get templates only: no `develop`, no CI/CD, and PRs go into `main`.
-- **GitHub Free** can't apply rulesets to private repos. The pre-push hook and the CI branch check are then the only guards.
+| What | Details (`autopilot.py` command) |
+|---|---|
+| Repos | One per service you declare, cloned into the workspace, with `develop` next to `main` (`repos`) |
+| CI/CD and rules | Per code repo: CI on every PR (branch check, lint, test, build, image), CD on push (`develop` → staging, `main` → production), a pre-push hook, lint config, issue/PR templates and `AGENTS.md`. Docs-only repos get only templates. |
+| Board | A shared GitHub Project with Status columns, Priority, Size, Epic and a Sprint field, linked to every repo (`board`); labels (`labels`); branch rulesets (`protect`) |
+| Pipeline | Asked stage by stage: CI on PRs into `develop`; CD to pre-production (you name it: `staging`, `uat`, `non-prod`) on merge into `develop`; CI on PRs into `main`; CD to production on merge into `main`. A PR title containing `[Skip-CI]` skips CI. |
+| Who merges | `develop` and `main` are protected (no direct pushes; PR with 1 review, which the owner bypasses). Claude opens PRs with your account and merges them after a reviewer subagent approves. Choose whether that includes PRs into `main`. |
+| Automation | The daily runner (`scheduler install`): every 2 h within a time window, it runs the sprint |
 
 **Then, by hand:**
 1. Merge the setup PRs.
 2. In each code repo clone, run `git config core.hooksPath .githooks`.
-3. On the board, add views (the API can't create them): *Board* filtered to `sprint:@current`, *Backlog* sorted by Priority, and *Roadmap*.
+3. Set up the board view: ▾ next to the view tab → **Fields** → tick **Sprint**. Filter `sprint:@current` and **Save**. The API can't create views.
 4. Write `deploy/deploy.sh <env> <image>` in each service repo. Until it exists, CD builds the image but deploys nothing.
 
-## 3. Run a sprint
+## 3. The sprint
 
-| When | Command | What happens |
+```
+Inbox / Refined → Ready for Dev → In Progress → In QC → Ready for Human Review → Approved → Done
+   (backlog)       sprint-start      runner       runner    merged to develop:      you drag    released,
+                   + your OK                                 you test on staging     after test  CD passed
+```
+
+| # | Who | What happens |
 |---|---|---|
-| Sprint start | `/scrum-autopilot:sprint-start Sprint 1` | Triages open issues and discussions in all repos. Labelled urgent → into the sprint now; the rest → Inbox. Proposes the sprint and waits for your OK, then sets each chosen ticket to **Ready for Dev** and **Sprint 1**. Don't drag cards yourself: the runner only picks tickets in the current sprint. |
-| Every 2 h | automatic (`/scrum-autopilot:daily-ticket`) | Takes the next ticket and moves it through **In Progress → In QC → Ready for Human Review**, ending with a PR into `develop`. UI tickets first get a design spec PR (**In Design**). When it needs a decision, it labels the ticket `blocked` and asks in a comment. |
-| Any time | You review PRs | **Accept:** merge it, or tell Claude "merge PR 12". **Changes:** comment, then move the card to *In Progress* and add the `human-changes` label. |
-| Next run | automatic | All of a ticket's PRs merged → issue closed, card set to **Done**. Done means merged into `develop`, not deployed. |
-| Sprint end | `/scrum-autopilot:sprint-review Sprint 1` | Review and a `[RETRO]` issue. When you say so, opens `develop → main` release PRs; your merge deploys production. |
+| 1 | **You:** `/scrum-autopilot:sprint-start` | Closes the last sprint: releases its *Approved* tickets if not done yet and writes a `[RETRO]` issue. Triages open issues and discussions in every repo. Plans from *Refined*, carry-over, urgent and *Inbox* tickets, by priority **and dependency order**. You confirm, then it starts the next sprint number (no argument; Sprint 1, 2, 3 ... today for the sprint length) and posts the goal on the board. |
+| 2 | Runner | For each ticket: branch, build with tests, open a draft PR (**In QC**), run QC. A **fresh reviewer subagent** reviews the PR against community best practices (`review-criteria.md`: Google code review, OWASP, tests, contracts). Once it approves and CI is green, the runner **merges into `develop`** and moves the card to **Ready for Human Review**. CD deploys it to pre-production. |
+| 3 | **You** | Test the ticket on pre-production. Good → drag to **Approved**. Not good → drag to **Refined** with a comment. |
+| 4 | Runner | On the sprint's last day: opens a `develop → main` release PR with only the **Approved** tickets. Others are reverted on a `release/sprint-N` branch, stay on `develop` and ship later. |
+| 5 | Runner | The reviewer subagent reviews the release PR, and it merges with a merge commit. If you chose to merge `main` yourself, it waits for you. |
+| 6 | Runner | Watches CD on `main`. When it passes, closes the shipped tickets and moves them to **Done**. A failed CD gets the `cd-failed` label. |
+| 7 | **You** | Test production. Problem → drag the ticket to **Refined** with a comment. It's planned next sprint. If it's labelled `priority/high` or `priority/urgent`, the runner fixes it **now** as a hotfix: a reviewed PR into `main`, plus a backport into `develop`. |
 
-Claude's PRs are opened with your GitHub account, so you can't formally approve them. That's why you accept by merging. With a second "bot" GitHub account for Claude, you approve instead and the runner merges.
+Other rules:
+- **Blocked:** when the runner needs a decision, it labels the ticket `blocked` and asks in a comment.
+- **CI failure, conflict or review changes:** the card goes back to *In Progress* with `ci-failed`, `merge-conflict` or `review-changes`, and the runner fixes it first.
+- **UI tickets** first get a design spec PR (**In Design**); building starts when you merge it.
+- **Docs-only tickets** are Done when you merge their PR.
+- **`[Skip-CI]`** in a PR title skips lint, test and image; editing the title re-runs CI. A release never reverts a change that is already on `main`, such as a hotfix.
+- **Pause** the runner with `touch .scrum-autopilot/PAUSED`. Logs are in `.scrum-autopilot/logs/`.
 
-The runner never pushes to `main`/`develop` and never merges. To pause it, create `.scrum-autopilot/PAUSED` in the workspace. Logs are in `.scrum-autopilot/logs/`.
+The runner never pushes to `main` or `develop`. It merges only through `autopilot.py sync`, which requires green CI and the reviewer's approval of the PR's current commit.
 
 ## 4. Where tickets come from
 
 | Source | How it becomes a ticket |
 |---|---|
 | Your spec docs | Claude drafts a list and you approve it. It then creates each issue and puts it in Inbox. |
-| Issues in any repo | Triage adds labels and places the issue (urgent → current sprint, else Inbox) |
+| Issues in any repo | Triage at sprint start (urgent-labelled ones on every run): label it, place it in Inbox, or straight into the sprint if urgent |
 | Discussions asking for work | A new tracker issue `[DISC-<repo>-<n>] ...` linking to the discussion |
-| You | Open an issue with the *User story* template. Add `priority/urgent` to pull it in now. |
+| Your testing | Drag to **Refined** with a comment |
+| You | Open an issue with the *User story* template; add `priority/urgent` to pull it in now |
 
 Ticket title format is `[<EPIC>-<NN>] <what>`. Each ticket has a user story, a spec anchor, Given/When/Then acceptance criteria and "Depends on #n". Size: S ≤ ½ day, M ≈ 1 day, L = split it.
 
@@ -89,21 +97,17 @@ The ticket is `[INFRA-02] acme-app CI`: issue #8 in `acme-spec`, code in `acme-a
 |---|---|---|---|---|
 | 1 | Create | Claude | `gh issue create -R acme-org/acme-spec --title "[INFRA-02] ..." --body "<story, AC, deps>" --label type/feature --label component/app` | Issue #8 |
 | 2 | Add to board | Claude | `AP set 8 --status Inbox --priority P0 --size M --epic Infra` | **Inbox** |
-| 3 | Link deps | Claude | `gh issue edit 8 --body "<... Depends on: #9>"` | — |
-| 4 | Plan sprint | You confirm | `AP set 8 --status "Ready for Dev" --sprint current` | **Ready for Dev** |
-| 5 | Pick | Runner | `AP sync` · `AP items --status "Ready for Dev" --current-sprint` | Chosen once #9 is Done |
-| 6 | Claim | Runner | `AP set 8 --status "In Progress"` · `gh issue comment 8 --body "<plan>"` | **In Progress** |
-| 7 | Branch | Runner | `git -C acme-app switch -c feature/8-app-ci origin/develop` | — |
-| 8 | Build | Runner | `/sdlc-team:deliver` (or the built-in flow) | Code and tests committed |
-| 9 | QC | Runner | `AP set 8 --status "In QC"` · `flutter pub get && flutter analyze && flutter test` | **In QC** |
-| 10 | PR | Runner | `git push -u origin feature/8-app-ci` · `gh pr create --base develop --body "Closes acme-org/acme-spec#8 ..."` · `AP set 8 --status "Ready for Human Review"` | **Ready for Human Review** |
-| 11 | CI | GitHub | `ci.yml`: branch check → lint/test/build → image | Checks on the PR |
-| 12 | Review | You | Merge (or `gh pr merge 12 --squash --delete-branch`) | Merged into `develop` |
-| 13 | Done | Runner | `AP sync` → `gh issue close 8` + Status Done | **Done** |
-| 14 | Staging | GitHub | `cd.yml` on push to `develop` → `deploy/deploy.sh staging <image>` | Staging updated |
-| 15 | Release | You approve | `gh pr create --base main --head develop --title "release: Sprint 1"` → you merge | Production deployed |
-
-If the usage limit runs out mid-ticket, the runner pushes work in progress, posts a hand-off comment, and the next run continues from it.
+| 3 | Plan sprint | You confirm `sprint-start` | `AP sprint-next` · `AP set 8 --status "Ready for Dev" --sprint current` | **Ready for Dev**, Sprint N |
+| 4 | Pick and claim | Runner | `AP items --status "Ready for Dev" --current-sprint` · `AP set 8 --status "In Progress"` | **In Progress** (once #9 is built) |
+| 5 | Build | Runner | `git -C acme-app switch -c feature/8-app-ci origin/develop` · `/sdlc-team:deliver` | Code and tests |
+| 6 | Draft PR and QC | Runner | `gh pr create --draft --base develop --body "Refs acme-org/acme-spec#8 ..."` · `AP set 8 --status "In QC"` · `flutter pub get && flutter analyze && flutter test` | **In QC** |
+| 7 | Review | Reviewer subagent | Reviews against `review-criteria.md` → `AP review-record <pr> --verdict approve` · `gh pr ready` | Review comment on the PR |
+| 8 | Merge | Runner | `AP sync`: CI green and approved → `gh pr merge --squash --delete-branch` | **Ready for Human Review**; CD → pre-production |
+| 9 | Accept | **You** | Test on pre-production, drag the card | **Approved** |
+| 10 | Release | Runner, last day | `AP release` → `gh pr create --base main --head develop` (or `release/sprint-N`) → subagent review | Release PR |
+| 11 | Ship | Runner | `AP sync`: approved and green → `gh pr merge --merge` | CD → production |
+| 12 | Done | Runner | `AP sync`: CD passed → `gh issue close 8` | **Done** |
+| 13 | Verify | **You** | Test production; problem → drag to **Refined** | Next sprint, or a hotfix if High/Urgent |
 
 ## 6. `autopilot.py` reference
 
@@ -112,13 +116,15 @@ All commands print JSON and are safe to re-run.
 | Command | Purpose |
 |---|---|
 | `preflight` | Check tools, gh login and scopes |
-| `repos [--dry-run]` | Create or adopt repos and add the setup files |
-| `board` | Create or adopt the Project board and its fields |
-| `labels [--dry-run]` · `protect [--dry-run]` | Create missing labels · add branch rulesets |
+| `repos [--dry-run]` · `board` · `labels` · `protect` | Setup: repos and files, board, labels, rulesets |
 | `items [--status S] [--current-sprint]` | List board items |
 | `set <issue> --status/--priority/--size/--epic/--sprint` | Add an issue to the board and set its fields |
 | `triage [--urgent-only]` | Open issues and discussions not yet on the board |
-| `sync [--dry-run]` | Merged → Done, changes requested → In Progress |
+| `sync [--dry-run]` | Merge green PRs into develop; move tickets by PR, CI and CD state |
+| `release [--dry-run] [--force]` | Open the release PRs with the Approved tickets (on the last day, or now with `--force`) |
+| `sprint-next` | Start the next sprint number today |
+| `status-update --body TEXT` | Post the sprint goal on the board |
+| `review-record <pr> --verdict approve\|changes` | Record the reviewer subagent's verdict for the PR's current commit |
 | `scheduler install\|uninstall\|status` | Manage the daily runner |
 
 ## 7. Troubleshooting
@@ -126,7 +132,8 @@ All commands print JSON and are safe to re-run.
 | Problem | Fix |
 |---|---|
 | `missing_scopes` | `! gh auth refresh -s repo,workflow,project,read:org` |
-| `scaffold deferred` | Merge the `main → develop` sync PR (merge commit), then run `repos` again |
-| Runner does nothing | No *Ready for Dev* ticket in the current sprint: run `sprint-start` |
-| Ticket stuck in review | Merge the PR yourself; the next run moves it to Done |
-| Claude won't merge when you ask | Remove `gh pr merge` from the workspace `.claude/settings.json` deny list (the runner blocks merging on its own) |
+| Runner does nothing | Nothing in *Ready for Dev* for the current sprint: run `sprint-start` |
+| A card stays in *In QC* | The PR is still a draft, CI is running, or the reviewer hasn't approved its current commit; `AP sync --dry-run` says which |
+| A release PR is missing | It opens on the sprint's last day; to release now, ask Claude to run `AP release --force` |
+| `develop` is behind `main` after a hotfix | Cherry-pick the hotfix into `develop`. Never merge `main` into `develop`: it would carry release reverts. |
+| Claude won't merge when you ask | Remove `gh pr merge` from the workspace `.claude/settings.json` deny list (the runner blocks direct merges on its own) |
