@@ -17,7 +17,6 @@ concurrency:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
 {{BRANCH_CHECK_JOB}}
@@ -71,6 +70,9 @@ jobs:
     needs: [test, security]
     if: {{IMAGE_ENABLED}} && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - name: Find Dockerfile

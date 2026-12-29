@@ -258,7 +258,10 @@ STAGE_SWITCHES = {
 
 
 def pipeline_kind(repo: dict) -> str:
-    return repo.get("pipeline") or PIPELINE_KIND.get(repo.get("type", ""), "backend")
+    kind = repo.get("pipeline") or PIPELINE_KIND.get(repo.get("type", ""), "backend")
+    if kind not in STAGE_SWITCHES:
+        raise Fail(f"{repo['name']}: unknown pipeline {kind!r}; use one of {sorted(STAGE_SWITCHES)}")
+    return kind
 
 
 def scaffold_files(cfg: dict, repo: dict, base: str = "main") -> dict[str, str]:
@@ -995,6 +998,9 @@ def cd_state(cfg: dict, repo_full: str, sha: str) -> tuple[str, str]:
     """State of the CD workflow run for a merge commit on main: success | pending | failed.
     No run yet counts as pending while production CD is configured (GitHub registers the run a few seconds
     after the merge); without production CD it counts as success."""
+    repo = repo_by_full(cfg, repo_full)
+    if repo and pipeline_kind(repo) == "library":
+        return "success", ""  # libraries ship by version tag; merging deploys nothing
     if not sha:
         return "pending", ""
     out = gh("run", "list", "-R", repo_full, "--workflow", "cd.yml", "--commit", sha, "--limit", "5",
@@ -1468,16 +1474,26 @@ def cmd_pipeline(a) -> None:
         if docs_only(repo):
             continue
         name, kind = full(cfg, repo["name"]), pipeline_kind(repo)
-        wanted = {**STAGE_SWITCHES.get(kind, {}), **{k.upper(): v for k, v in (repo.get("stages") or {}).items()}}
+        defaults = STAGE_SWITCHES[kind]
+        explicit = {k.upper(): str(v).strip().lower() in ("true", "1", "yes", "on")
+                    for k, v in (repo.get("stages") or {}).items()}
+        unknown = sorted(set(explicit) - set(defaults))
+        if unknown:
+            raise Fail(f"{name}: unknown stage switch(es) {unknown}; {kind} has {sorted(defaults)}")
         have = {v["name"]: v["value"] for v in gh_json("variable", "list", "-R", name, "--json", "name,value") or []}
-        changed = {}
-        for var, on in wanted.items():
-            val = "true" if on else "false"
+        changed, switches = {}, {}
+        for var, default in defaults.items():
+            # repos[].stages is authoritative; a default never overwrites a value someone set on GitHub.
+            if var in explicit:
+                val = "true" if explicit[var] else "false"
+            else:
+                val = have.get(var, "true" if default else "false")
+            switches[var] = val
             if have.get(var) != val:
                 changed[var] = val
                 if not a.dry_run:
                     gh("variable", "set", var, "-R", name, "--body", val)
-        out.append({"repo": name, "pipeline": kind, "switches": {k: ("true" if v else "false") for k, v in wanted.items()},
+        out.append({"repo": name, "pipeline": kind, "switches": switches,
                     "would_change" if a.dry_run else "changed": changed})
     emit(out)
 

@@ -1,5 +1,6 @@
   # Static analysis. Free for public repos; private repos need GitHub Advanced Security.
-  # Enable with the repository variable ENABLE_CODEQL = 'true'.
+  # Enable with the repository variable ENABLE_CODEQL = 'true'. PR analysis only; add a push/schedule
+  # run on the default branch if you want a code-scanning baseline.
   codeql:
     needs: check-source-branch
     if: >-
@@ -7,6 +8,7 @@
       !contains(github.event.pull_request.title, '[Skip-CI]')
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       security-events: write
     steps:

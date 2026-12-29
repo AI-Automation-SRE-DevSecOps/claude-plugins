@@ -4,6 +4,9 @@
 # Each platform is off until its repository variable is 'true': ENABLE_ANDROID_RELEASE, ENABLE_IOS_RELEASE.
 # Secrets live in Settings -> Environments -> {{PREPROD_ENV}} / production (they can differ per track).
 # The first Play upload must be done by hand in Play Console; Apple review happens after submission.
+# The production build is built fresh from main (testers got the develop build of the same code).
+# If one platform fails, use "Re-run failed jobs": re-running all would re-upload the other platform's
+# build number, which the store rejects.
 name: CD
 
 on:
@@ -15,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write   # release tags
+  contents: read
 
 jobs:
   # One build number per release, shared by both stores (they reject reused numbers).
@@ -25,7 +28,12 @@ jobs:
       build_number: ${{ steps.v.outputs.build_number }}
     steps:
       - id: v
-        run: echo "build_number=$(( ${{ vars.BUILD_NUMBER_OFFSET || 0 }} + ${{ github.run_number }} ))" >> "$GITHUB_OUTPUT"
+        env:
+          OFFSET: ${{ vars.BUILD_NUMBER_OFFSET }}   # optional: start numbering above builds already in the stores
+          RUN: ${{ github.run_number }}
+        run: |
+          case "${OFFSET:-0}" in ''|*[!0-9]*) echo "::error::BUILD_NUMBER_OFFSET must be a whole number"; exit 1;; esac
+          echo "build_number=$(( ${OFFSET:-0} + RUN ))" >> "$GITHUB_OUTPUT"
 
   android-release:
     needs: version
@@ -41,7 +49,9 @@ jobs:
 {{SETUP}}
       - name: Signing key
         # Secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD.
-        # >>> REPLACE if your android/app/build.gradle reads signing settings from somewhere else.
+        # A new Flutter project signs release builds with the DEBUG key (Play rejects them) until
+        # android/app/build.gradle(.kts) has a signingConfigs "release" block that reads android/key.properties.
+        # >>> REPLACE if your build reads signing settings from somewhere else.
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -57,7 +67,7 @@ jobs:
       - name: Upload to Google Play
         # develop -> internal track; main -> production, staged rollout (ANDROID_ROLLOUT, default 10%).
         # Secret: PLAY_SERVICE_ACCOUNT_JSON. Variable: ANDROID_PACKAGE_NAME.
-        uses: r0adkll/upload-google-play@v1
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1 (pinned: it receives the Play key)
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: ${{ vars.ANDROID_PACKAGE_NAME }}
@@ -84,15 +94,19 @@ jobs:
         # >>> REPLACE: e.g. `fastlane match appstore --readonly`, or import a .p12 + provisioning profile.
         run: echo "configure iOS signing here"
       - name: Build signed IPA
+        # Needs ios/ExportOptions.plist (method app-store, your team ID): >>> REPLACE / add it to the repo.
         run: |
 {{BUILD_IOS_RELEASE}}
-      - name: Upload to TestFlight
-        uses: apple-actions/upload-testflight-build@v1
-        with:
-          app-path: build/ios/ipa/*.ipa
-          issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-          api-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
-          api-private-key: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+      - name: Upload to TestFlight (Apple's altool, App Store Connect API key)
+        env:
+          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s' "$PRIVATE_KEY" > ~/.appstoreconnect/private_keys/AuthKey_"$KEY_ID".p8
+          IPA=$(ls build/ios/ipa/*.ipa | head -1)
+          xcrun altool --upload-app --type ios --file "$IPA" --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID"
       - name: Submit for App Store review (production only)
         if: github.ref_name != 'develop'
         # >>> REPLACE: e.g. `fastlane deliver --submit_for_review --skip_binary_upload`. Apple's review follows.
@@ -104,8 +118,12 @@ jobs:
 
   release-tag:
     needs: [version, android-release, ios-release]
-    if: always() && github.ref_name != 'develop' && !contains(needs.*.result, 'failure')
+    if: >-
+      !cancelled() && github.ref_name != 'develop' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Tag and release notes
@@ -113,4 +131,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v$(date -u +%Y.%m.%d)-${{ needs.version.outputs.build_number }}"
-          gh release create "$TAG" --target "${{ github.sha }}" --generate-notes --title "$TAG"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target "${{ github.sha }}" --generate-notes --title "$TAG"
